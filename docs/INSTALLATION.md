@@ -76,7 +76,7 @@ Fortsätt med [ADMINISTRATION.md](ADMINISTRATION.md) för att sätta inloggnings
 1. Öppna **AppLimit** från skrivbordet.
 2. Tryck **Avinstallera** och bekräfta.
 
-Det tar bort bevakningen, alla programgränser, data och genvägar.
+Det tar bort bevakningen, webbåtkomsten (uppgift, brandväggsregel och certifikat), alla programgränser, data och genvägar.
 **Inloggningstider och kontotyp ändras inte** – ta bort inloggningsbegränsningen under fliken *Inloggningstider* först om du vill det.
 
 ## Felsökning
@@ -88,4 +88,7 @@ Det tar bort bevakningen, alla programgränser, data och genvägar.
 | *Programbevakning: installerad men körs inte* | Tryck **Installera / uppdatera** igen, eller starta om datorn. |
 | *Programbevakning: gammal version* | Tryck **Installera / uppdatera**. |
 | "Min tid" säger *Bevakningen verkar inte vara igång* | Samma som ovan – bevakningen har stannat. |
+| Webbsidan går inte att nå från den andra datorn | Kontrollera att fliken *Webbåtkomst* säger **på**, att båda enheterna är på samma nätverk och att nätverket är inställt som **Privat** i Windows. Prova adressen med IP-nummer i stället för datornamnet. |
+| *Webbåtkomst: påslagen men körs inte* | Tryck **Starta om / byt port**. Kolla loggen. Om porten används av något annat, välj en annan port. |
+| Jag har glömt lösenordet till webbsidan | Öppna AppLimit på datorn och spara ett nytt lösenord under fliken *Webbåtkomst*. |
 | Antivirus varnar | Skriptet stänger andra program, vilket ibland flaggas. Läs koden och lägg till ett undantag för `C:\Program Files\AppLimit` om du litar på den. |

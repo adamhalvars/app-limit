@@ -12,7 +12,7 @@ Högst upp i fönstret finns:
 - **Kontotyp** – visar om kontot är administratör eller standardkonto, med en knapp för att byta.
 - **Programbevakning** – visar om bakgrundsbevakningen körs (grönt = allt är bra).
 
-Inställningarna är uppdelade i tre flikar.
+Inställningarna är uppdelade i fyra flikar.
 
 ---
 
@@ -106,6 +106,42 @@ All förbrukning nollställs automatiskt vid midnatt.
 
 ---
 
+## Flik 4: Webbåtkomst
+
+Med webbåtkomst kan du göra allt ovan från en annan dator eller mobil på samma nätverk: byta kontotyp, ställa in inloggningstider och programgränser, ge extra tid och läsa loggen. Webbåtkomsten är avstängd tills du slår på den.
+
+### Slå på webbåtkomst
+
+1. Se till att AppLimit är installerat (**Installera / uppdatera**).
+2. Skriv ett lösenord (minst 8 tecken) i båda rutorna och tryck **Spara lösenord**. Det är ett eget lösenord bara för webbsidan, inte ditt Windows-lösenord.
+3. Låt porten vara **8443**, om du inte vet att något annat program använder den.
+4. Tryck **Slå på webbåtkomst**.
+5. Rutan visar adresserna, t.ex. `https://192.168.1.20:8443/`. Öppna en av dem i webbläsaren på den andra datorn eller mobilen och logga in med lösenordet.
+
+Första gången varnar webbläsaren för att anslutningen *inte är privat*. Det är väntat: AppLimit skapar ett eget certifikat så att trafiken är krypterad, men det är inte utfärdat av en känd utgivare. Välj **Avancerat** och fortsätt till sidan.
+
+> Tips: Spara adressen som bokmärke. Om datorns IP-adress ändras (t.ex. efter en omstart av routern) visar fliken den nya adressen. Adressen med datorns namn brukar fungera även då.
+
+### Säkerhet
+
+- Sidan skyddas med lösenordet. Lösenordet sparas inte i klartext utan som en hash i `C:\ProgramData\AppLimit\webb.json`, som bara administratörer kan läsa.
+- Trafiken går över **HTTPS**, så lösenordet kan inte läsas av andra på nätverket.
+- Brandväggen släpper bara in datorer på **samma nätverk**, och bara när nätverket är inställt som **Privat** i Windows. Om fliken säger att nätverket är *Offentligt* ändrar du det under **Inställningar > Nätverk och Internet** (gör det bara för ditt eget hemnätverk).
+- Efter fem felaktiga lösenord i rad spärras inloggningen en stund (1 minut, sedan längre och längre, högst 15 minuter).
+- Du loggas ut automatiskt efter 8 timmar utan aktivitet.
+- När du byter lösenord loggas alla som är inloggade på webbsidan ut.
+- Inloggningar och felaktiga lösenord skrivs i loggen, märkta med `[webb]`.
+
+> Viktigt: Den som kan logga in på webbsidan kan göra barnets konto till administratör. Välj ett lösenord som barnet inte kan gissa, och spara det inte i webbläsaren på en dator som barnet använder.
+
+### Stäng av webbåtkomst
+
+Tryck **Stäng av webbåtkomst**. Bakgrundsuppgiften, brandväggsregeln och certifikatbindningen tas bort. Lösenordet sparas, så du kan slå på webbåtkomsten igen senare. Vid **Avinstallera** tas allt bort.
+
+Webbåtkomsten går inte att nå utanför hemnätverket, och det går inte att installera eller avinstallera AppLimit via webben.
+
+---
+
 ## Kontotyp
 
 Knappen uppe till höger växlar det valda kontot mellan **standardkonto** och **administratör**.
@@ -135,6 +171,7 @@ Rader i **rött** = tiden är slut för idag. Rader i **orange** = paus pågår.
 | `C:\ProgramData\AppLimit\config.json` | Inställningar (konto, gränser, varningstid) |
 | `C:\ProgramData\AppLimit\forbrukning.json` | Dagens förbrukning och pauser |
 | `C:\ProgramData\AppLimit\logg.txt` | Logg över stoppade program, ändringar och fel (rensas vid 1 MB) |
+| `C:\ProgramData\AppLimit\webb.json` | Webbåtkomst: lösenordshash, port och certifikat |
 | `C:\ProgramData\AppLimitStatus\status.json` | Status som "Min tid" läser |
 
 Mappen `C:\ProgramData\AppLimit` kan bara läsas av administratörer och SYSTEM, så barnet kan inte ändra sina egna gränser.

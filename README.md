@@ -11,6 +11,7 @@ AppLimit är ett litet PowerShell-program för föräldrakontroll på lokala Win
 - **Extra tid** med en knapptryckning (+15 / +30 min, bara idag).
 - **Kontotyp** – byt mellan standardkonto och administratör.
 - **Min tid** – ett fönster där barnet själv ser hur mycket tid som är kvar (kräver inte administratör).
+- **Webbåtkomst** – administrera allt från en annan dator eller mobil på hemnätverket, via webbläsaren (HTTPS och eget lösenord).
 
 ## Kom igång
 
@@ -24,7 +25,7 @@ Tryck sedan **Installera / uppdatera**.
 ## Dokumentation
 
 - 📦 [Installation](docs/INSTALLATION.md) – installera, uppdatera, avinstallera och felsöka
-- ⚙️ [Administration](docs/ADMINISTRATION.md) – inloggningstider, programgränser, pauser, extra tid och "Min tid"
+- ⚙️ [Administration](docs/ADMINISTRATION.md) – inloggningstider, programgränser, pauser, extra tid, "Min tid" och webbåtkomst
 
 ## Så fungerar det
 
