@@ -15,31 +15,34 @@ Steg 1 - Installera AppLimit (om det inte redan är gjort)
    OBS: Välj något barnet inte kan gissa. Det är INTE ditt Windows-lösenord.
 
 Steg 2 - Öppna AppLimit
-   Öppna genvägen "AppLimit" (skrivbordet eller Start-menyn).
+   Öppna genvägen "AppLimit" (den gröna ikonen med klocka och hjärta,
+   på skrivbordet eller i Start-menyn).
    Det går från vilket konto som helst, även barnets.
-   Skriv adminlösenordet.
+   Skriv adminlösenordet. Fönstret öppnas i helskärm.
 
 Steg 3 - Kolla att tjänsten körs
-   Högst upp ska det stå "AppLimit-tjänsten: körs" i grönt.
+   Längst ner i sidomenyn till vänster ska det stå
+   "AppLimit-tjänsten: körs" i grönt.
    Står det något om en annan version - tryck "Installera / uppdatera"
-   och svara Ja när Windows frågar efter ett administratörskonto.
+   (också längst ner i sidomenyn) och svara Ja när Windows frågar
+   efter ett administratörskonto.
 
 Steg 4 - Kolla barnets konto
-   Välj barnets konto i listan "Konto som begränsas".
-   Det ska stå "Kontotyp: Standardkonto".
-   Står det Administratör - tryck "Gör till standardkonto".
+   Välj barnets konto i listan "Barnets konto" överst.
+   Bredvid ska det stå "Standardkonto" i en grön bricka.
+   Står det "Administratör" (röd) - tryck "Gör till standardkonto".
 
-Steg 5 - Gå till fliken "Lösenord och webbåtkomst"
-   Det är den fjärde fliken.
+Steg 5 - Gå till "Lösenord och webb"
+   Klicka på "Lösenord och webb" i sidomenyn till vänster.
 
 Steg 6 - (Inget lösenord att välja här)
    Webbsidan använder adminlösenordet från installationen.
-   Vill du byta det gör du det överst i samma flik.
+   Vill du byta det gör du det i rutan "Adminlösenord" på samma sida.
 
 Steg 7 - Slå på webbåtkomsten
-   Låt porten vara 8443.
+   I rutan "Webbåtkomst": låt porten vara 8443.
    Tryck "Slå på webbåtkomst".
-   Överst i fliken ska det nu stå "Webbåtkomst: på" i grönt.
+   Rubriken ska nu ändras till "Webbåtkomst: på (port 8443)" i grönt.
 
 Steg 8 - Kolla nätverket
    Står det en röd text om att nätverket är "Offentligt":

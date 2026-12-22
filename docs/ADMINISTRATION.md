@@ -4,53 +4,56 @@ Den här guiden är för dig som förälder/administratör. Den förutsätter at
 
 ## Öppna inställningarna
 
-Öppna genvägen **AppLimit** på ditt skrivbord eller i Start-menyn och skriv **adminlösenordet**. Det fungerar från vilket konto som helst, även barnets – du behöver inte logga in som administratör i Windows.
+Öppna genvägen **AppLimit** (den gröna ikonen med klocka och hjärta) på ditt skrivbord eller i Start-menyn och skriv **adminlösenordet**. Det fungerar från vilket konto som helst, även barnets – du behöver inte logga in som administratör i Windows.
 
 Inloggningen gäller tills du stänger fönstret (eller i högst 8 timmar utan aktivitet). Efter fem felaktiga lösenord i rad spärras inloggningen en stund.
 
 Har du glömt lösenordet? Klicka **Glömt lösenordet?** i inloggningsrutan. Då frågar Windows efter ett administratörskonto, och sedan väljer du ett nytt adminlösenord.
 
-Högst upp i fönstret finns:
+### Så ser fönstret ut
 
-- **Konto som begränsas** – vilket konto alla gränser gäller. AppLimit begränsar ett konto åt gången.
-- **Kontotyp** – visar om kontot är administratör eller standardkonto, med en knapp för att byta.
-- **AppLimit-tjänsten** – visar om tjänsten och bevakningen körs (grönt = allt är bra).
-- **Installera / uppdatera** och **Avinstallera** – de enda knapparna som kräver ett Windows-administratörskonto. Windows frågar när du trycker.
+Fönstret öppnas i helskärm.
 
-Inställningarna är uppdelade i fyra flikar.
-
----
-
-## Flik 1: Inloggningstider
-
-Bestämmer vilka klockslag kontot får **logga in** på datorn.
-
-1. Välj **från kl.** och **till kl.** (t.ex. 7 till 19).
-2. Tryck **Spara tider (alla dagar)**.
-
-Rutan överst visar de tider som gäller just nu, dag för dag.
-
-**Ta bort begränsningen** låter kontot logga in när som helst igen.
-
-Bra att veta:
-
-- Den som redan är inloggad när tiden går ut **loggas inte ut automatiskt** – men kan inte logga in igen.
-- Windows lagrar tiderna i UTC. Vid byte mellan sommar- och vintertid förskjuts de en timme. **Tryck "Spara tider" igen efter tidsomställningen.**
-- Samma tider gäller alla veckodagar. Vill du ha olika tider olika dagar går det att sätta med `net user <konto> /times:...` i en administratörsterminal; AppLimit visar sedan resultatet korrekt.
+- **Överst:** **Barnets konto** – vilket konto alla gränser gäller (AppLimit begränsar ett konto åt gången). Bredvid står det i en grön bricka **Standardkonto** eller i en röd **Administratör**, med en knapp för att byta (se [Kontotyp](#kontotyp)).
+- **Sidomenyn till vänster** har fyra sidor: [Status idag](#status-idag), [Speltid och program](#speltid-och-program), [Inloggningstider](#inloggningstider) och [Lösenord och webb](#lösenord-och-webb).
+- **Längst ner i sidomenyn:**
+  - **AppLimit-tjänsten** – visar om bakgrundstjänsten och bevakningen körs (grönt = allt är bra).
+  - **Installera / uppdatera** och **Avinstallera...** – de enda knapparna som kräver ett Windows-administratörskonto. Windows frågar när du trycker.
 
 ---
 
-## Flik 2: Programgränser och pauser
+## Status idag
 
-Här bestämmer du hur länge olika program får användas per dag och om det ska bli tvingade pauser.
+Visar hur mycket tid som är använd och kvar just nu. Sidan uppdateras var 5:e sekund.
 
-### Total tid per dag (alla program tillsammans)
+Om en total tid är inställd visas en stor ruta överst, t.ex. *1 h 5 min kvar · 1 h 55 min använt av 3 h*. Rutan blir orange de sista 15 minuterna och röd när tiden är slut.
 
-Vill du att barnet får t.ex. **3 timmar sammanlagt** – inte 3 timmar per spel – ställer du in det i fältet **Total tid per dag, alla program tillsammans**:
+Tabellen visar för varje program: använd tid, gräns, kvarvarande tid och paus. Den totala tiden står överst som **Alla program (totalt)**. *Kvar* för ett program är det som tar slut först av dess egen gräns och den totala tiden. Program som bara räknas mot den totala tiden har *totalen* som gräns.
+
+Markera en rad och använd knapparna under tabellen:
+
+| Knapp | Vad den gör |
+|---|---|
+| **+15 min** / **+30 min** | Ger extra tid. Gäller **bara idag**. Markera raden **Alla program (totalt)** för att ge extra tid till alla program på en gång. |
+| **Nollställ markerad** | Sätter dagens använda tid till 0. |
+| **Avbryt paus** | Avslutar en pågående paus direkt. |
+| **Visa logg** | Visar loggen, senaste händelsen först. |
+
+All förbrukning nollställs automatiskt vid midnatt.
+
+---
+
+## Speltid och program
+
+Här bestämmer du hur länge spel och program får användas per dag och om det ska bli tvingade pauser.
+
+### Total speltid per dag
+
+Rutan **Total speltid per dag** överst på sidan är oftast det enda du behöver ställa in. Vill du att barnet får t.ex. **3 timmar sammanlagt** – inte 3 timmar per spel:
 
 1. Ställ in **3 tim 0 min**.
-2. Lämna kolumnen **Egen gräns (min/dag)** tom för programmen som ska dela på tiden.
-3. Tryck **Spara programgränser**.
+2. Lägg till spelen i tabellen och lämna kolumnen **Egen gräns (min/dag)** tom.
+3. Tryck **Spara**.
 
 Så fungerar totaltiden:
 
@@ -63,9 +66,9 @@ Du kan kombinera: t.ex. 3 timmar totalt, men högst 60 minuter Roblox. Skriv då
 
 ### Lägg till ett program
 
-**Enklast:** starta programmet/spelet på barnets konto, och tryck sedan **Lägg till från körande program...**. Markera programmet i listan (Ctrl+klick för flera) och tryck **OK**.
+**Enklast:** starta programmet/spelet på barnets konto, och tryck sedan **Lägg till från körande program...**. Markera programmet i listan (Ctrl+klick för flera) och tryck **OK**. Är en total tid inställd lämnas *Egen gräns* tom, annars får programmet 60 minuter.
 
-**Manuellt:** skriv direkt i en tom rad i tabellen.
+**Manuellt:** skriv direkt i den tomma raden längst ner i tabellen.
 
 | Kolumn | Betydelse |
 |---|---|
@@ -76,7 +79,7 @@ Du kan kombinera: t.ex. 3 timmar totalt, men högst 60 minuter Roblox. Skriv då
 | **Paus efter (min)** | Efter så här lång sammanhängande tid stängs programmet för paus. `0` = ingen paus. |
 | **Pausens längd (min)** | Hur länge pausen varar. `0` = ingen paus. |
 
-Tryck **Spara programgränser** när du är klar. Ändringarna börjar gälla inom 10 sekunder.
+Markera en rad och tryck **Ta bort markerad** för att ta bort den. Tryck **Spara** när du är klar. Ändringarna börjar gälla inom 10 sekunder.
 
 ### Hitta processnamnet
 
@@ -105,34 +108,34 @@ Om barnet själv stänger programmet i minst lika lång tid som pausen räknas d
 
 ### Varningar
 
-**Varna så här många minuter innan** (standard 5) styr när barnet får ett meddelande på skärmen om att tiden eller pausen närmar sig. `0` stänger av varningarna.
+**Varna så här många minuter innan** (standard 5, längst ner på sidan) styr när barnet får ett meddelande på skärmen om att tiden eller pausen närmar sig. `0` stänger av varningarna.
 
 Barnet får också meddelanden när programmet stängs, med information om när det kan startas igen.
 
 ---
 
-## Flik 3: Status idag
+## Inloggningstider
 
-Visar för varje program: använd tid, gräns, kvarvarande tid och paus. Om en total tid är inställd visas den överst som **Alla program (totalt)**. *Kvar* för ett program är det som tar slut först av dess egen gräns och den totala tiden. Listan uppdateras var 5:e sekund.
+Bestämmer vilka klockslag kontot får **logga in** på datorn. Den stora rutan visar de tider som gäller just nu, dag för dag.
 
-Markera ett program (eller raden **Alla program (totalt)**) och använd knapparna:
+1. Längst ner på sidan: välj **Tillåt inloggning varje dag från kl.** och **till kl.** (t.ex. 7 till 19).
+2. Tryck **Spara tider (alla dagar)**.
 
-| Knapp | Vad den gör |
-|---|---|
-| **+15 min** / **+30 min** | Ger extra tid. Gäller **bara idag**. Markera totalraden för att ge extra tid till alla program på en gång. |
-| **Nollställ markerad** | Sätter dagens använda tid till 0. |
-| **Avbryt paus** | Avslutar en pågående paus direkt. |
-| **Visa logg** | Visar loggen, senaste händelsen först. |
+**Ta bort begränsningen** låter kontot logga in när som helst igen.
 
-All förbrukning nollställs automatiskt vid midnatt.
+Bra att veta:
+
+- Den som redan är inloggad när tiden går ut **loggas inte ut automatiskt** – men kan inte logga in igen.
+- Windows lagrar tiderna i UTC. Vid byte mellan sommar- och vintertid förskjuts de en timme. **Tryck "Spara tider" igen efter tidsomställningen.**
+- Samma tider gäller alla veckodagar. Vill du ha olika tider olika dagar går det att sätta med `net user <konto> /times:...` i en administratörsterminal; AppLimit visar sedan resultatet korrekt.
 
 ---
 
-## Flik 4: Lösenord och webbåtkomst
+## Lösenord och webb
 
 ### Byt adminlösenord
 
-Skriv det nuvarande lösenordet och det nya två gånger (minst 8 tecken), och tryck **Byt lösenord**. Alla som är inloggade på webbsidan loggas ut. Du själv förblir inloggad i fönstret.
+I rutan **Adminlösenord**: skriv det nuvarande lösenordet och det nya två gånger (minst 8 tecken), och tryck **Byt lösenord**. Alla som är inloggade på webbsidan loggas ut. Du själv förblir inloggad i fönstret.
 
 ### Webbåtkomst
 
@@ -142,20 +145,20 @@ Att slå på och av webbåtkomsten, och att byta lösenord, går bara att göra 
 
 ### Slå på webbåtkomst
 
-1. Låt porten vara **8443**, om du inte vet att något annat program använder den.
-2. Tryck **Slå på webbåtkomst**.
+1. I rutan **Webbåtkomst**: låt porten vara **8443**, om du inte vet att något annat program använder den.
+2. Tryck **Slå på webbåtkomst**. Rubriken ändras till **Webbåtkomst: på (port 8443)**.
 3. Rutan visar adresserna, t.ex. `https://192.168.1.20:8443/`. Öppna en av dem i webbläsaren på den andra datorn eller mobilen och logga in med adminlösenordet.
 
 Första gången varnar webbläsaren för att anslutningen *inte är privat*. Det är väntat: AppLimit skapar ett eget certifikat så att trafiken är krypterad, men det är inte utfärdat av en känd utgivare. Välj **Avancerat** och fortsätt till sidan.
 
-> Tips: Spara adressen som bokmärke. Om datorns IP-adress ändras (t.ex. efter en omstart av routern) visar fliken den nya adressen. Adressen med datorns namn brukar fungera även då.
+> Tips: Spara adressen som bokmärke. Om datorns IP-adress ändras (t.ex. efter en omstart av routern) visar sidan *Lösenord och webb* den nya adressen. Adressen med datorns namn brukar fungera även då.
 
 ### Säkerhet
 
 - Allt skyddas med adminlösenordet. Det sparas inte i klartext utan som en hash (PBKDF2) i `C:\ProgramData\AppLimit\webb.json`, som bara administratörer och tjänsten kan läsa.
 - Inställningsfönstret pratar med tjänsten på `http://127.0.0.1:48443/`, som bara går att nå från datorn själv. Andra webbplatser i webbläsaren kan inte skicka ändringar dit.
 - Trafiken på nätverket går över **HTTPS**, så lösenordet kan inte läsas av andra på nätverket.
-- Brandväggen släpper bara in datorer på **samma nätverk**, och bara när nätverket är inställt som **Privat** i Windows. Om fliken säger att nätverket är *Offentligt* ändrar du det under **Inställningar > Nätverk och Internet** (gör det bara för ditt eget hemnätverk).
+- Brandväggen släpper bara in datorer på **samma nätverk**, och bara när nätverket är inställt som **Privat** i Windows. Om sidan visar en röd text om att nätverket är *Offentligt* ändrar du det under **Inställningar > Nätverk och Internet** (gör det bara för ditt eget hemnätverk).
 - Efter fem felaktiga lösenord i rad spärras inloggningen en stund (1 minut, sedan längre och längre, högst 15 minuter). Spärren på datorn och på webben räknas var för sig, så att barnet inte kan låsa ute dig från webben genom att gissa på datorn.
 - Du loggas ut automatiskt efter 8 timmar utan aktivitet.
 - När lösenordet byts loggas alla som är inloggade på webbsidan ut.
@@ -173,7 +176,7 @@ Webbåtkomsten går inte att nå utanför hemnätverket, och det går inte att i
 
 ## Kontotyp
 
-Knappen uppe till höger växlar det valda kontot mellan **standardkonto** och **administratör**.
+Brickan överst bredvid **Barnets konto** visar om kontot är **Standardkonto** (grön) eller **Administratör** (röd). Knappen bredvid växlar mellan dem.
 
 - Barnets konto bör vara **standardkonto**. En administratör kan själv stänga av AppLimit.
 - AppLimit vägrar göra om det sista aktiva administratörskontot till standardkonto, så att ingen låses ute.
@@ -183,10 +186,10 @@ Knappen uppe till höger växlar det valda kontot mellan **standardkonto** och *
 
 ## "Min tid" – för barnet
 
-Genvägen **Min tid** finns på alla användares skrivbord och kräver ingen administratör. Den visar:
+Genvägen **Min tid** (den orange ikonen) finns på alla användares skrivbord och kräver inget lösenord. Fönstret visar:
 
 - hur länge kontot får vara inloggat idag,
-- hur mycket som är kvar av den totala tiden (om en sådan är inställd),
+- en stor ruta med **speltid kvar idag**, om en total tid är inställd (orange de sista 15 minuterna, röd när den är slut),
 - hur många minuter som är kvar för varje program,
 - när nästa paus kommer eller när en pågående paus slutar.
 

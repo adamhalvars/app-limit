@@ -46,7 +46,7 @@ Den här guiden visar hur du installerar AppLimit på en Windows-dator. Det tar 
 4. Du får ett meddelande om att tjänsten körs.
 5. Logga in med adminlösenordet. Inställningsfönstret **AppLimit – föräldrakontroll** öppnas.
 
-Raden **AppLimit-tjänsten** högst upp ska nu visa **körs** i grönt. Välj barnets konto i listan **Konto som begränsas** och fortsätt med steg 4.
+Inställningsfönstret öppnas i helskärm. Längst ner i sidomenyn till vänster ska det stå **AppLimit-tjänsten: körs** i grönt. Välj barnets konto i listan **Barnets konto** överst och fortsätt med steg 4.
 
 > Kommer du från version 1 (med schemalagda uppgifter)? Då tas de gamla uppgifterna bort automatiskt, och lösenordet du valde för webbåtkomsten blir adminlösenordet. Var webbåtkomsten påslagen förblir den det.
 
@@ -58,9 +58,12 @@ Raden **AppLimit-tjänsten** högst upp ska nu visa **körs** i grönt. Välj ba
 | Bakgrundstjänsten: schemalagda uppgiften **AppLimitTjanst**, som körs som SYSTEM, startar med datorn och kontrolleras var 5:e minut. Den startar bevakningen och servern och startar om dem om de stannar. Den fungerar även med Smart App Control påslaget. | Schemaläggaren (`taskschd.msc`) |
 | Inställningar, adminlösenord (som hash), förbrukning och logg – bara admin och tjänsten kan läsa | `C:\ProgramData\AppLimit\` |
 | Status för "Min tid" (alla kan läsa) | `C:\ProgramData\AppLimitStatus\` |
+| Ikonerna (grön för inställningarna, orange för "Min tid") | `C:\Program Files\AppLimit\AppLimit.ico` och `MinTid.ico` |
 | Genväg **AppLimit** (inställningar) | Ditt skrivbord och Start-menyn för alla användare |
 | Genväg **Min tid** (visar kvarvarande tid) | Alla användares skrivbord |
 | Genväg **Min tid (webbsida)** (samma sak i webbläsaren) | Alla användares skrivbord |
+
+Genvägarna startar AppLimit utan något terminalfönster i bakgrunden.
 
 När installationen är klar kan du ta bort den nedladdade filen. Från och med nu använder du genvägen **AppLimit**. Den fungerar från alla konton, även barnets: utan adminlösenordet kommer man inte längre än inloggningsrutan.
 
@@ -71,18 +74,18 @@ Fortsätt med [ADMINISTRATION.md](ADMINISTRATION.md) för att sätta inloggnings
 ## Uppdatera till en ny version
 
 1. Ladda ner den nya `AppLimit.ps1`.
-2. Kör den på samma sätt som i steg 2 och logga in med adminlösenordet. Raden högst upp visar att den installerade versionen skiljer sig från filen.
-3. Tryck **Installera / uppdatera** och svara **Ja** när Windows frågar. Tjänsten stoppas, uppdateras och startas igen. Dina inställningar, ditt adminlösenord och dagens förbrukning sparas.
+2. Kör den på samma sätt som i steg 2 och logga in med adminlösenordet. Längst ner i sidomenyn står det att den installerade versionen skiljer sig från filen.
+3. Tryck **Installera / uppdatera** längst ner i sidomenyn och svara **Ja** när Windows frågar. Tjänsten stoppas, uppdateras och startas igen. Dina inställningar, ditt adminlösenord och dagens förbrukning sparas.
 
 Kommer du från version 1 svarar du i stället **Ja** på frågan om att installera direkt när du startar filen.
 
 ## Avinstallera
 
 1. Öppna **AppLimit** och logga in.
-2. Tryck **Avinstallera**, svara **Ja** när Windows frågar och bekräfta.
+2. Tryck **Avinstallera...** längst ner i sidomenyn, svara **Ja** när Windows frågar och bekräfta.
 
 Det tar bort tjänsten, webbåtkomsten (brandväggsregel och certifikat), alla programgränser, data och genvägar.
-**Inloggningstider och kontotyp ändras inte** – ta bort inloggningsbegränsningen under fliken *Inloggningstider* först om du vill det.
+**Inloggningstider och kontotyp ändras inte** – ta bort inloggningsbegränsningen på sidan *Inloggningstider* först om du vill det.
 
 ## Felsökning
 
@@ -97,7 +100,8 @@ Det tar bort tjänsten, webbåtkomsten (brandväggsregel och certifikat), alla p
 | "Min tid" säger *Bevakningen verkar inte vara igång* | Samma som ovan – bevakningen har stannat. |
 | Jag har glömt adminlösenordet | Klicka **Glömt lösenordet?** i inloggningsrutan. Windows frågar efter ett administratörskonto, sedan väljer du ett nytt adminlösenord. |
 | *För många felaktiga försök* | Inloggningen är spärrad en stund (högst 15 minuter) efter fem fel i rad. Spärren på datorn och på webben räknas var för sig. |
-| Webbsidan går inte att nå från den andra datorn | Kontrollera att fliken *Lösenord och webbåtkomst* säger **på**, att båda enheterna är på samma nätverk och att nätverket är inställt som **Privat** i Windows. Prova adressen med IP-nummer i stället för datornamnet. |
+| Webbsidan går inte att nå från den andra datorn | Kontrollera att sidan *Lösenord och webb* säger **Webbåtkomst: på**, att båda enheterna är på samma nätverk och att nätverket är inställt som **Privat** i Windows. Prova adressen med IP-nummer i stället för datornamnet. |
 | *Webbåtkomst: påslagen men körs inte* | Raden visar orsaken. Oftast används porten av något annat – välj en annan port och tryck **Starta om / byt port**. |
 | *Installationen misslyckades: ... Cannot start service AppLimit* | Version 2.0–2.2 försökte köra AppLimit som en äkta Windows-tjänst, vilket inte fungerar med **Smart App Control**. Ladda ner den senaste `AppLimit.ps1` och installera igen – den gamla tjänsten tas bort automatiskt. |
+| Ett tomt svart terminalfönster syns bakom AppLimit | Du använder en genväg från en äldre version. Tryck **Installera / uppdatera** så skapas genvägarna om. (Startar du skriptet själv från en terminal blir den terminalen förstås kvar.) |
 | Antivirus varnar | Skriptet stänger andra program, vilket ibland flaggas. Läs koden och lägg till ett undantag för `C:\Program Files\AppLimit` om du litar på den. |
