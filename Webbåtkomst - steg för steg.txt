@@ -9,30 +9,32 @@ Del B gör du varje gång, på din egen dator eller mobil.
 DEL A - På barnets dator (bara första gången)
 -------------------------------------------------------------
 
-Steg 1 - Logga in som administratör
-   Logga in på admin-kontot på barnets dator (inte barnets konto).
+Steg 1 - Installera AppLimit (om det inte redan är gjort)
+   Följ docs/INSTALLATION.md. När du installerar väljer du ett
+   ADMINLÖSENORD. Det är samma lösenord som du loggar in med på webbsidan.
+   OBS: Välj något barnet inte kan gissa. Det är INTE ditt Windows-lösenord.
 
 Steg 2 - Öppna AppLimit
-   Dubbelklicka på genvägen "AppLimit" på skrivbordet.
-   Om Windows frågar om behörighet - svara Ja.
+   Öppna genvägen "AppLimit" (skrivbordet eller Start-menyn).
+   Det går från vilket konto som helst, även barnets.
+   Skriv adminlösenordet.
 
-Steg 3 - Installera den nya versionen
-   Tryck på knappen "Installera / uppdatera" högst upp.
-   Vänta tills det står att det är klart.
+Steg 3 - Kolla att tjänsten körs
+   Högst upp ska det stå "AppLimit-tjänsten: körs" i grönt.
+   Står det något om en annan version - tryck "Installera / uppdatera"
+   och svara Ja när Windows frågar efter ett administratörskonto.
 
 Steg 4 - Kolla barnets konto
    Välj barnets konto i listan "Konto som begränsas".
    Det ska stå "Kontotyp: Standardkonto".
    Står det Administratör - tryck "Gör till standardkonto".
 
-Steg 5 - Gå till fliken "Webbåtkomst"
+Steg 5 - Gå till fliken "Lösenord och webbåtkomst"
    Det är den fjärde fliken.
 
-Steg 6 - Välj ett lösenord för webbsidan
-   Skriv ett lösenord (minst 8 tecken) i "Nytt lösenord".
-   Skriv samma lösenord i "Upprepa lösenordet".
-   Tryck "Spara lösenord".
-   OBS: Välj något barnet inte kan gissa. Det är INTE ditt Windows-lösenord.
+Steg 6 - (Inget lösenord att välja här)
+   Webbsidan använder adminlösenordet från installationen.
+   Vill du byta det gör du det överst i samma flik.
 
 Steg 7 - Slå på webbåtkomsten
    Låt porten vara 8443.
@@ -51,7 +53,7 @@ Steg 9 - Skriv upp adressen
       https://192.168.1.20:8443/
    Skriv upp den som börjar med siffror. Den fungerar oftast bäst.
 
-   Klart! Du kan logga ut från admin-kontot.
+   Klart! Stäng AppLimit-fönstret.
 
 
 -------------------------------------------------------------
@@ -75,7 +77,7 @@ Steg 13 - Godkänn varningen (bara första gången)
    Klicka "Avancerat" och sedan "Fortsätt till ..." .
 
 Steg 14 - Logga in
-   Skriv lösenordet från steg 6 och tryck "Logga in".
+   Skriv adminlösenordet och tryck "Logga in".
 
 Steg 15 - Spara som bokmärke
    Spara sidan som bokmärke så slipper du skriva adressen nästa gång.
@@ -86,7 +88,8 @@ Det här kan du göra på webbsidan
 -------------------------------------------------------------
 
    Status idag ........ se tid kvar, ge +15/+30 min, nollställ, avbryt paus
-   Programgränser ..... lägg till/ändra program, minuter per dag och pauser
+   Programgränser ..... total tid per dag för alla program tillsammans,
+                        lägg till/ändra program, egen gräns och pauser
                         (glöm inte att trycka "Spara programgränser")
    Inloggningstider ... vilka klockslag barnet får logga in
    Logg ............... vad som har hänt
@@ -105,13 +108,15 @@ Om det inte fungerar
 
    Adressen har slutat fungera
       Siffrorna kan ändras när routern startas om.
-      Gör steg 1, 2 och 5 igen och läs av den nya adressen.
+      Gör steg 2 och 5 igen och läs av den nya adressen.
 
    "För många felaktiga försök"
       Vänta en stund (högst 15 minuter) och försök igen.
 
    Glömt lösenordet
-      Gör steg 1, 2, 5 och 6 igen och välj ett nytt lösenord.
+      Öppna AppLimit på barnets dator och klicka "Glömt lösenordet?"
+      i inloggningsrutan. Windows frågar efter ett administratörskonto,
+      sedan väljer du ett nytt adminlösenord.
 
    Vill stänga av webbsidan
-      Gör steg 1, 2 och 5 och tryck "Stäng av webbåtkomst".
+      Gör steg 2 och 5 och tryck "Stäng av webbåtkomst".

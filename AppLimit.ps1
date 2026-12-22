@@ -8,26 +8,45 @@
   * "Min tid" - fönster där vem som helst kan se hur mycket tid som är kvar
   * Webbåtkomst - administrera från en annan dator eller mobil på hemnätverket
 
-  Inställningsfönstret kräver administratör. "Min tid" kräver det inte.
+  AppLimit körs som en Windows-tjänst (SYSTEM). Inställningsfönstret behöver
+  inte administratör, utan ett eget adminlösenord. Bara installation,
+  avinstallation och "glömt lösenordet" kräver ett Windows-administratörskonto.
 
   FÖRSTA GÅNGEN (PowerShell):
       Unblock-File .\AppLimit.ps1
       powershell -ExecutionPolicy Bypass -File .\AppLimit.ps1
-  och tryck "Installera / uppdatera".
+  och svara Ja på frågan om att installera.
+
+  Lägen: (inget)       inställningsfönstret (klient till tjänsten)
+         -Visa         "Min tid"
+         -Installera   installera/uppdatera (admin)
+         -Avinstallera avinstallera (admin)
+         -NyttLosenord sätt ett nytt adminlösenord (admin)
+         -Tjanst       bevakningen (startas av tjänsten)
+         -Server       lokalt API och webbåtkomst (startas av tjänsten)
 #>
-param([switch]$Tjanst, [switch]$Visa, [switch]$Webb)
+param([switch]$Tjanst, [switch]$Server, [switch]$Webb, [switch]$Visa,
+      [switch]$Installera, [switch]$Avinstallera, [switch]$NyttLosenord)
+
+$Version    = '2.1'
+$IngenGrans = 1440                                           # Min/dag = 1440 (visas tomt) = ingen egen gräns, bara totaltiden
 
 # ------------------------------------------------------------------ Sökvägar
 $InstMapp   = Join-Path $env:ProgramFiles 'AppLimit'
 $InstSkript = Join-Path $InstMapp 'AppLimit.ps1'
+$TjanstExe  = Join-Path $InstMapp 'AppLimitTjanst.exe'       # Windows-tjänsten (liten C#-fil som startar skriptet)
+$TjanstNamn = 'AppLimit'
+$LokalPort  = 48443                                          # API för inställningsfönstret, bara 127.0.0.1
+$LokalUrl   = "http://127.0.0.1:$LokalPort/"
 $DataMapp   = Join-Path $env:ProgramData 'AppLimit'          # bara admin
 $KonfigFil  = Join-Path $DataMapp 'config.json'
 $DataFil    = Join-Path $DataMapp 'forbrukning.json'
 $LoggFil    = Join-Path $DataMapp 'logg.txt'
-$WebbFil    = Join-Path $DataMapp 'webb.json'                # lösenord (hash), port, certifikat
+$WebbFil    = Join-Path $DataMapp 'webb.json'                # adminlösenord (hash), webbåtkomst på/av, port, certifikat
 $StatusMapp = Join-Path $env:ProgramData 'AppLimitStatus'    # alla får läsa
 $StatusFil  = Join-Path $StatusMapp 'status.json'
-$Uppgift    = 'AppLimit'
+$MinTidFil  = Join-Path $StatusMapp 'min-tid.html'           # "Min tid" som webbsida
+$Uppgift    = 'AppLimit'                                     # schemalagda uppgifter i version 1 (tas bort vid uppdatering)
 $WebbUppgift = 'AppLimitWebb'
 $WebbRegel  = 'AppLimit-Webb'                                # brandväggsregel
 $WebbAppId  = '{6f1d2c3a-8b4e-4c55-9a7e-2f0b1d3e5a71}'       # för certifikatbindningen
@@ -73,9 +92,11 @@ function Till-Tid($v) {
 
 # Dagens tillstånd: använd tid, sammanhängande tid, pauser
 function Las-Tillstand($datum) {
-    $st = @{ Sekunder = @{}; Sammanhang = @{}; SenastIgang = @{}; PausSlut = @{} }
+    # Total = sekunder idag då minst ett program med gräns var igång (räknas en gång även om flera körs)
+    $st = @{ Sekunder = @{}; Sammanhang = @{}; SenastIgang = @{}; PausSlut = @{}; Total = 0.0 }
     $d = Las-Json $DataFil
     if ($d -and $d.Datum -eq $datum) {
+        if ($null -ne $d.Total) { $st.Total = [double]$d.Total }
         $st.Sekunder    = Till-Hash $d.Sekunder -Tal
         $st.Sammanhang  = Till-Hash $d.Sammanhang -Tal
         $st.SenastIgang = Till-Hash $d.SenastIgang
@@ -87,7 +108,7 @@ function Las-Tillstand($datum) {
 function Spara-Tillstand($datum, $st) {
     Spara-Json ([pscustomobject]@{
         Datum = $datum; Sekunder = $st.Sekunder; Sammanhang = $st.Sammanhang
-        SenastIgang = $st.SenastIgang; PausSlut = $st.PausSlut }) $DataFil
+        SenastIgang = $st.SenastIgang; PausSlut = $st.PausSlut; Total = [double]$st.Total }) $DataFil
 }
 
 function Logga($text) {
@@ -128,18 +149,168 @@ function Ny($typ, $x, $y, $w, $h, $text) {
     return $c
 }
 
-# Pausinfo för en rad: text att visa
-function Paus-Text($g, $st, $nu) {
+# Pausläge för en gräns: Till = när en pågående paus slutar, Om = minuter till nästa paus ($null = ingen)
+function Paus-Info($g, $st, $nu) {
     $namn = $g.Namn
     if ($st.PausSlut[$namn]) {
         $ps = Till-Tid $st.PausSlut[$namn]
-        if ($nu -lt $ps) { return ('Paus till {0:HH:mm}' -f $ps) }
+        if ($nu -lt $ps) { return @{ Till = $ps; Om = $null } }
     }
     $efter = [double]$g.PausEfter * 60; $langd = [double]$g.PausLangd * 60
-    if ($efter -le 0 -or $langd -le 0) { return '' }
+    if ($efter -le 0 -or $langd -le 0) { return @{ Till = $null; Om = $null } }
     $samm = [double]$st.Sammanhang[$namn]
     if ($st.SenastIgang[$namn] -and (($nu - (Till-Tid $st.SenastIgang[$namn])).TotalSeconds -ge $langd)) { $samm = 0 }
-    return ('Paus om {0} min' -f [math]::Ceiling([math]::Max(0, $efter - $samm) / 60))
+    return @{ Till = $null; Om = [int][math]::Ceiling([math]::Max(0, $efter - $samm) / 60) }
+}
+
+# Pausinfo för en rad: text att visa
+function Paus-Text($g, $st, $nu) {
+    $p = Paus-Info $g $st $nu
+    if ($p.Till) { return ('Paus till {0:HH:mm}' -f $p.Till) }
+    if ($null -ne $p.Om) { return ('Paus om {0} min' -f $p.Om) }
+    return ''
+}
+
+# När slutar den tillåtna inloggningstiden? $t från Las-Tillatna. $null = ingen gräns.
+function Inloggning-Slut($t, $nu) {
+    if ($null -eq $t) { return $null }
+    $l = [int]$nu.DayOfWeek * 24 + $nu.Hour
+    for ($i = 0; $i -lt 168; $i++) { if (-not $t[($l + $i) % 168]) { return $nu.Date.AddHours($nu.Hour + $i) } }
+    return $null
+}
+
+function Tid-Text([int]$min) {
+    if ($min -ge 60 -and $min % 60 -eq 0) { return ('{0} h' -f ($min / 60)) }
+    if ($min -ge 60) { return ('{0} h {1} min' -f [math]::Floor($min / 60), ($min % 60)) }
+    return "$min min"
+}
+
+# "Min tid" som webbsida. Skrivs av bevakningen till en mapp som alla konton får läsa.
+function Min-Tid-Html($anv, $program, $inloggSlut, $nu, $total = $null) {
+    $sv = [Globalization.CultureInfo]::GetCultureInfo('sv-SE')
+    function K($s) { [Net.WebUtility]::HtmlEncode([string]$s) }
+    $sb = New-Object Text.StringBuilder
+
+    # Datortid
+    if ($inloggSlut) {
+        $kvar = [int][math]::Max(0, [math]::Floor(($inloggSlut - $nu).TotalMinutes))
+        $nar = if ($inloggSlut.Date -eq $nu.Date) { $inloggSlut.ToString('HH:mm', $sv) } else { $inloggSlut.ToString('dddd \k\l. HH:mm', $sv) }
+        $klass = if ($kvar -le 15) { 'kort datortid snart' } else { 'kort datortid' }
+        [void]$sb.Append("<section class=`"$klass`"><div class=`"etikett`">Datortid kvar</div><div class=`"stort`">$(K (Tid-Text $kvar))</div><div class=`"under`">till kl. $(K $nar)</div></section>")
+    } else {
+        [void]$sb.Append('<section class="kort datortid"><div class="etikett">Datortid</div><div class="stort">Ingen gräns</div><div class="under">du får vara inloggad hela dagen</div></section>')
+    }
+
+    # Total tid för alla program tillsammans
+    if ($total) {
+        $andelT = if ($total.GransMin -gt 0) { [math]::Min(100, [math]::Round(100 * $total.KvarMin / $total.GransMin)) } else { 0 }
+        if ($total.KvarMin -le 0)     { $klassT = 'kort datortid slut'; $stortT = 'Slut för idag' }
+        elseif ($total.KvarMin -le 15) { $klassT = 'kort datortid snart'; $stortT = "$(Tid-Text $total.KvarMin) kvar" }
+        else                           { $klassT = 'kort datortid'; $stortT = "$(Tid-Text $total.KvarMin) kvar" }
+        [void]$sb.Append("<section class=`"$klassT`"><div class=`"etikett`">Speltid idag, alla program tillsammans</div>")
+        [void]$sb.Append("<div class=`"stort`">$(K $stortT)</div><div class=`"stapel`"><span style=`"width:$andelT%`"></span></div>")
+        [void]$sb.Append("<div class=`"under`">$(K "$(Tid-Text $total.AnvantMin) använt av $(Tid-Text $total.GransMin)")</div></section>")
+    }
+
+    # Program med gräns
+    $utan = @()
+    foreach ($p in @($program)) {
+        if (-not $p) { continue }
+        if (-not $p.Aktiv) { $utan += $p.Namn; continue }
+        $pausTill = $null
+        if ($p.PausTill) { $pausTill = Till-Tid $p.PausTill }
+        $egen = ($p.EgenGrans -ne $false)
+        $utanGrans = (-not $egen -and -not $total)          # varken egen gräns eller totaltid
+        $slut = (-not $utanGrans -and $p.KvarMin -le 0)
+        # Stapeln visar det som tar slut först: egen gräns eller den totala tiden
+        $egenKvar = $(if ($egen) { [math]::Max(0, $p.GransMin - $p.AnvantMin) } else { [int]::MaxValue })
+        $avTotal  = ($total -and $total.KvarMin -le $egenKvar)
+        $namnare  = $(if ($avTotal) { $total.GransMin } elseif ($egen) { $p.GransMin } else { 0 })
+        $andel = if ($namnare -gt 0) { [math]::Min(100, [math]::Round(100 * $p.KvarMin / $namnare)) } else { 100 }
+
+        if ($slut)          { $klass = 'slut';  $stort = 'Slut för idag' }
+        elseif ($pausTill)  { $klass = 'paus';  $stort = 'Paus' }
+        elseif ($utanGrans) { $klass = '';      $stort = 'Ingen tidsgräns' }
+        else                { $klass = '';      $stort = "$(Tid-Text $p.KvarMin) kvar" }
+
+        if ($slut) { $rad = 'Du kan spela igen i morgon.' }
+        elseif ($pausTill) {
+            $om = [int][math]::Max(1, [math]::Ceiling(($pausTill - $nu).TotalMinutes))
+            $rad = "Kan startas igen kl. $($pausTill.ToString('HH:mm', $sv)) (om $om min)"
+        }
+        elseif ($null -ne $p.PausOmMin -and $p.PausOmMin -lt $p.KvarMin) {
+            $rad = "Paus om $($p.PausOmMin) min"
+            if ($p.PausOmMin -le 10) { $klass += ' snart' }
+        }
+        else { $rad = '' }
+
+        [void]$sb.Append("<section class=`"kort program $klass`"><div class=`"etikett`">$(K $p.Namn)</div>")
+        [void]$sb.Append("<div class=`"stort`">$(K $stort)</div>")
+        [void]$sb.Append("<div class=`"stapel`"><span style=`"width:$andel%`"></span></div>")
+        $underText = $(if ($egen) { "$(Tid-Text $p.AnvantMin) använt av $(Tid-Text $p.GransMin) idag" }
+                       elseif ($total) { "$(Tid-Text $p.AnvantMin) använt idag (delar på den totala tiden)" }
+                       else { "$(Tid-Text $p.AnvantMin) använt idag" })
+        [void]$sb.Append("<div class=`"under`">$(K $underText)</div>")
+        if ($rad) { [void]$sb.Append("<div class=`"pausrad`">$(K $rad)</div>") }
+        [void]$sb.Append('</section>')
+    }
+    if ($utan.Count) { [void]$sb.Append("<p class=`"utan`">Ingen gräns just nu: $(K ($utan -join ', '))</p>") }
+
+    $tid = $nu.ToString('o')
+    $klocka = $nu.ToString('HH:mm:ss')
+@"
+<!DOCTYPE html>
+<html lang="sv">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="refresh" content="10">
+<title>Min tid</title>
+<style>
+:root { --bg:#f4f5f7; --yta:#fff; --text:#1c2230; --dim:#5f6b7d; --linje:#dfe3e8; --accent:#2b63d9;
+        --varn:#8f5600; --varn-bg:#fcefd7; --fel:#b42318; --fel-bg:#fce7e5; color-scheme: light dark; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg:#13161b; --yta:#1d2229; --text:#e5e8ec; --dim:#9aa4b2; --linje:#343b46; --accent:#5a8cf0;
+          --varn:#f1b65a; --varn-bg:#372a12; --fel:#f28a7e; --fel-bg:#3b1916; } }
+* { box-sizing: border-box; }
+body { margin:0; background:var(--bg); color:var(--text); font:16px/1.45 system-ui, "Segoe UI", sans-serif; }
+main { max-width: 760px; margin: 0 auto; padding: 1.5rem 1rem; }
+h1 { font-size: 1.7rem; margin: 0 0 1rem; }
+.rutnat { display: grid; gap: .8rem; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); }
+.kort { background:var(--yta); border:1px solid var(--linje); border-radius:14px; padding:1rem 1.1rem; display:grid; gap:.35rem; }
+.datortid { grid-column: 1 / -1; }
+.etikett { font-weight:600; color:var(--dim); overflow-wrap:anywhere; }
+.stort { font-size: 1.9rem; font-weight: 700; line-height: 1.15; }
+.under { color: var(--dim); font-size: .92rem; }
+.stapel { height: 10px; border-radius: 99px; background: var(--linje); overflow: hidden; }
+.stapel span { display:block; height:100%; background: var(--accent); border-radius: 99px; }
+.pausrad { font-weight: 600; color: var(--dim); }
+.snart .pausrad, .datortid.snart .stort { color: var(--varn); }
+.program.snart, .datortid.snart { background: var(--varn-bg); }
+.paus { background: var(--varn-bg); }
+.paus .stort, .paus .pausrad { color: var(--varn); }
+.slut { background: var(--fel-bg); }
+.slut .stort { color: var(--fel); }
+.utan, footer { color: var(--dim); font-size: .9rem; }
+footer { margin-top: 1.2rem; }
+#gammal { display:none; color: var(--fel); font-weight: 600; }
+</style>
+</head>
+<body>
+<main>
+<h1>Hej $(K $anv)!</h1>
+<div class="rutnat">
+$($sb.ToString())
+</div>
+<footer data-tid="$tid">Uppdaterad $klocka. Sidan uppdateras av sig själv. <span id="gammal">Bevakningen verkar inte vara igång just nu.</span></footer>
+</main>
+<script>
+var t = Date.parse(document.querySelector('footer').getAttribute('data-tid'));
+if (Date.now() - t > 90000) document.getElementById('gammal').style.display = 'inline';
+</script>
+</body>
+</html>
+"@
 }
 
 function Las-Heltal($v, [ref]$ut) {
@@ -262,10 +433,13 @@ function Kontrollera-Granser($rader) {
         if ($procs.Count -eq 0) { throw "Raden '$namn' saknar processnamn." }
         if (-not $namn) { $namn = $procs[0] }
         if ($namn.Length -gt 60) { throw "Namnet '$namn' är för långt (högst 60 tecken)." }
+        if ($namn -eq '*') { throw "Namnet '*' kan inte användas." }
 
         $m = 0; $pe = 0; $pl = 0
-        if (-not ([string]$r.Minuter).Trim() -or -not (Las-Heltal $r.Minuter ([ref]$m)) -or $m -gt 1440) {
-            throw "Ogiltigt antal minuter per dag på raden '$namn'."
+        # Tom Min/dag = ingen egen gräns (bara den totala tiden gäller)
+        if (-not ([string]$r.Minuter).Trim()) { $m = $IngenGrans }
+        elseif (-not (Las-Heltal $r.Minuter ([ref]$m)) -or $m -gt 1440) {
+            throw "Ogiltigt antal minuter per dag på raden '$namn'. Använd 0-1440, eller lämna tomt för att bara räkna mot den totala tiden."
         }
         if (-not (Las-Heltal $r.PausEfter ([ref]$pe)) -or -not (Las-Heltal $r.PausLangd ([ref]$pl)) -or $pe -gt 1440 -or $pl -gt 1440) {
             throw "Ogiltiga pausvärden på raden '$namn'. Använd hela minuter, eller 0 för ingen paus."
@@ -281,16 +455,35 @@ function Kontrollera-Granser($rader) {
     }
 }
 
-function Spara-Granser($anv, [int]$varna, $lista) {
-    Sakra-Mappar
-    Spara-Json ([pscustomobject]@{ Anvandare = $anv; VarnaMinuter = $varna; Granser = @($lista) }) $KonfigFil
-    Logga "Programgränser sparade för $anv ($(@($lista).Count) st)"
+# Total tid per dag för alla program tillsammans. Tomt eller 0 = ingen totalgräns.
+function Kontrollera-Total($v) {
+    $t = 0
+    if (-not (Las-Heltal $v ([ref]$t)) -or $t -gt 1440) { throw 'Den totala tiden måste vara 0-1440 minuter (0 = ingen totalgräns).' }
+    return $t
 }
 
-# $atgard: 'extra' (ge $minuter extra idag), 'nollstall' eller 'avbrytpaus'
+function Spara-Granser($anv, [int]$varna, $lista, [int]$total = 0) {
+    Sakra-Mappar
+    Spara-Json ([pscustomobject]@{ Anvandare = $anv; VarnaMinuter = $varna; TotalMinuter = $total; Granser = @($lista) }) $KonfigFil
+    $txt = "Programgränser sparade för $anv ($(@($lista).Count) st"
+    if ($total -gt 0) { $txt += ", totalt $(Tid-Text $total) per dag" }
+    Logga "$txt)"
+}
+
+# $atgard: 'extra' (ge $minuter extra idag), 'nollstall' eller 'avbrytpaus'. $namn '*' = den totala tiden.
 function Andra-Forbrukning($namn, $atgard, [int]$minuter = 0) {
     $idag = (Get-Date).ToString('yyyy-MM-dd')
     $st = Las-Tillstand $idag
+    if ($namn -eq '*') {
+        switch ($atgard) {
+            'extra'     { $st.Total = [math]::Max(0.0, [double]$st.Total - $minuter * 60); $txt = "Gav $minuter min extra på den totala tiden" }
+            'nollstall' { $st.Total = 0.0; $txt = 'Nollställde den totala tiden' }
+            default     { throw 'Den totala tiden har ingen paus.' }
+        }
+        Spara-Tillstand $idag $st
+        Logga $txt
+        return
+    }
     switch ($atgard) {
         'extra'      { $st.Sekunder[$namn] = [math]::Max(0.0, [double]$st.Sekunder[$namn] - $minuter * 60); $txt = "Gav $minuter min extra på $namn" }
         'nollstall'  { $st.Sekunder[$namn] = 0.0; $txt = "Nollställde $namn" }
@@ -301,40 +494,70 @@ function Andra-Forbrukning($namn, $atgard, [int]$minuter = 0) {
     Logga $txt
 }
 
-function Status-Rader {
+# Den totala tiden idag, eller $null om ingen totalgräns är satt
+function Total-Info($k, $st) {
+    $g = 0
+    if ($k -and $null -ne $k.TotalMinuter) { $g = [int]$k.TotalMinuter }
+    if ($g -le 0) { return $null }
+    $anv = [double]$st.Total
+    [pscustomobject]@{
+        GransMin  = $g
+        AnvantMin = [int][math]::Floor($anv / 60)
+        KvarMin   = [int][math]::Ceiling([math]::Max(0, $g * 60 - $anv) / 60)
+    }
+}
+
+# Status för ett program. KvarMin = det som tar slut först av programmets egen gräns och den totala tiden.
+function Program-Status($g, $st, $nu, $total) {
+    $sek  = [double]$st.Sekunder[[string]$g.Namn]
+    $egen = ([int]$g.Minuter -lt $IngenGrans)
+    $kvar = [int][math]::Ceiling([math]::Max(0, [double]$g.Minuter * 60 - $sek) / 60)
+    if ($total -and $total.KvarMin -lt $kvar) { $kvar = $total.KvarMin }
+    $pi = @{}
+    if ($g.Aktiv) { $pi = Paus-Info $g $st $nu }
+    [pscustomobject]@{
+        Namn      = [string]$g.Namn
+        Aktiv     = [bool]$g.Aktiv
+        AnvantMin = [int][math]::Floor($sek / 60)
+        GransMin  = [int]$g.Minuter
+        EgenGrans = $egen
+        KvarMin   = $kvar
+        Paus      = $(if ($g.Aktiv) { Paus-Text $g $st $nu } else { 'avstängd' })
+        PausPagar = [bool]$pi.Till
+        PausOmMin = $pi.Om
+        PausTill  = $(if ($pi.Till) { $pi.Till.ToString('o') } else { $null })
+    }
+}
+
+# Status idag: @{ Total = ...; Program = @(...) }
+function Status-Idag {
     $k = Las-Json $KonfigFil
-    if (-not $k) { return }
     $nu = Get-Date
     $st = Las-Tillstand $nu.ToString('yyyy-MM-dd')
-    foreach ($g in @($k.Granser)) {
-        if (-not $g) { continue }
-        $anv = [int][math]::Floor([double]$st.Sekunder[$g.Namn] / 60)
-        $pausPagar = $false
-        if ($st.PausSlut[$g.Namn]) { $pausPagar = ($nu -lt (Till-Tid $st.PausSlut[$g.Namn])) }
-        [pscustomobject]@{
-            Namn      = [string]$g.Namn
-            Aktiv     = [bool]$g.Aktiv
-            AnvantMin = $anv
-            GransMin  = [int]$g.Minuter
-            KvarMin   = [int][math]::Max(0, [int]$g.Minuter - $anv)
-            Paus      = $(if ($g.Aktiv) { Paus-Text $g $st $nu } else { 'avstängd' })
-            PausPagar = $pausPagar
-        }
+    $total = Total-Info $k $st
+    [pscustomobject]@{
+        Total   = $total
+        Program = @(foreach ($g in @($k.Granser)) { if ($g) { Program-Status $g $st $nu $total } })
     }
 }
 
+function Status-Rader { (Status-Idag).Program }
+
+# Tjänsten och bevakningen. Bevakningen skriver status.json var 10:e sekund, så en gammal fil betyder att den har stannat.
 function Tjanst-Status {
-    $t = Get-ScheduledTask -TaskName $Uppgift -ErrorAction SilentlyContinue
-    if (-not $t) { $n = 'fel'; $txt = 'inte installerad' }
-    elseif ($t.Actions[0].Arguments -notmatch '-Tjanst' -or -not (Test-Path -LiteralPath $StatusMapp)) {
-        $n = 'varning'; $txt = 'gammal version - tryck Installera / uppdatera'
+    $svc = Get-Service -Name $TjanstNamn -ErrorAction SilentlyContinue
+    if (-not $svc) { return [pscustomobject]@{ Niva = 'fel'; Text = 'tjänsten är inte installerad' } }
+    if ($svc.Status -ne 'Running') {
+        return [pscustomobject]@{ Niva = 'varning'; Text = "tjänsten är installerad men körs inte ($($svc.Status))" }
     }
-    elseif ($t.State -eq 'Running') { $n = 'ok'; $txt = 'körs' }
-    else { $n = 'varning'; $txt = "installerad men körs inte ($($t.State))" }
-    return [pscustomobject]@{ Niva = $n; Text = $txt }
+    $frisk = $false
+    $s = Las-Json $StatusFil
+    if ($s -and $s.Uppdaterad) { try { $frisk = (((Get-Date) - (Till-Tid $s.Uppdaterad)).TotalSeconds -lt 60) } catch { } }
+    if (-not $frisk) { return [pscustomobject]@{ Niva = 'varning'; Text = 'tjänsten körs, men bevakningen har inte svarat på en stund' } }
+    return [pscustomobject]@{ Niva = 'ok'; Text = 'körs' }
 }
 
-# ------------------------------------------------------------------ Webbåtkomst: lösenord
+# ------------------------------------------------------------------ Adminlösenord
 function Hasha-Losenord([string]$losen, [byte[]]$salt, [int]$iter) {
     $kdf = New-Object Security.Cryptography.Rfc2898DeriveBytes($losen, $salt, $iter, [Security.Cryptography.HashAlgorithmName]::SHA256)
     try { return $kdf.GetBytes(32) } finally { $kdf.Dispose() }
@@ -347,7 +570,9 @@ function Slump-Bytes([int]$n) {
     return ,$b
 }
 
-function Satt-Webblosenord([string]$losen) {
+function Har-Losenord { $w = Las-Json $WebbFil; return [bool]($w -and $w.Hash) }
+
+function Satt-Losenord([string]$losen) {
     if ($losen.Length -lt 8) { throw 'Lösenordet måste vara minst 8 tecken.' }
     if ($losen.Length -gt 200) { throw 'Lösenordet är för långt.' }
     $salt = Slump-Bytes 16
@@ -358,10 +583,10 @@ function Satt-Webblosenord([string]$losen) {
     $w.Hash = [Convert]::ToBase64String((Hasha-Losenord $losen $salt $iter))
     Sakra-Mappar
     Spara-Json ([pscustomobject]$w) $WebbFil
-    Logga 'Lösenordet för webbåtkomst ändrades'
+    Logga 'Adminlösenordet ändrades'
 }
 
-function Kontrollera-Webblosenord([string]$losen) {
+function Kontrollera-Losenord([string]$losen) {
     $w = Las-Json $WebbFil
     if (-not $w -or -not $w.Hash -or -not $w.Salt -or $losen.Length -gt 200) { return $false }
     $vantat = [Convert]::FromBase64String($w.Hash)
@@ -371,7 +596,87 @@ function Kontrollera-Webblosenord([string]$losen) {
     return ($skillnad -eq 0)
 }
 
-# ------------------------------------------------------------------ Webbserver
+# ------------------------------------------------------------------ Webbåtkomst: på/av (körs av tjänsten som SYSTEM)
+# 'var' = AppLimits certifikat är kopplat till porten, 'annan' = ett annat program använder den, 'ingen' = ledig
+function Sslbindning([int]$port) {
+    $ut = (& netsh.exe http show sslcert "ipport=0.0.0.0:$port" 2>&1) | Out-String
+    if ($ut -match [regex]::Escape($WebbAppId)) { return 'var' }
+    if ($ut -match '\b[0-9a-fA-F]{40}\b') { return 'annan' }
+    return 'ingen'
+}
+
+function Ta-Bort-Sslbindning([int]$port) {
+    if ($port -and (Sslbindning $port) -eq 'var') { & netsh.exe http delete sslcert "ipport=0.0.0.0:$port" *> $null }
+}
+
+function Webbadresser([int]$port) {
+    $ips = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+             Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' } |
+             Select-Object -ExpandProperty IPAddress)
+    @("https://$($env:COMPUTERNAME.ToLower()):$port/") + @($ips | ForEach-Object { "https://$($_):$port/" })
+}
+
+# $S = serverns tillstånd (vet om webbdelen faktiskt lyssnar)
+function Webb-Info($S) {
+    $w = Las-Json $WebbFil
+    $port = $StandardPort
+    if ($w -and $w.Port) { $port = [int]$w.Port }
+    $pa = [bool]($w -and $w.Pa)
+    $publik = @(Get-NetConnectionProfile -ErrorAction SilentlyContinue | Where-Object { $_.NetworkCategory -eq 'Public' })
+    [pscustomobject]@{
+        Pa       = $pa
+        Kor      = [bool]($pa -and $S -and $S.WebbAktiv)
+        Fel      = $(if ($S) { [string]$S.WebbFel } else { '' })
+        Port     = $port
+        Adresser = @($(if ($pa) { Webbadresser $port }))
+        Publik   = $(if ($publik.Count) { [string]$publik[0].Name } else { '' })
+    }
+}
+
+function Aktivera-Webb([int]$port) {
+    if ($port -lt 1024 -or $port -gt 65535) { throw 'Porten måste vara 1024-65535.' }
+    if ($port -eq $LokalPort) { throw "Port $LokalPort används av AppLimit självt. Välj en annan port." }
+    $w = Till-Hash (Las-Json $WebbFil)
+    if (-not $w.Hash) { throw 'Sätt ett adminlösenord först.' }
+    if ((Sslbindning $port) -eq 'annan') { throw "Port $port används redan av ett annat program. Välj en annan port." }
+    Sakra-Mappar
+
+    # Eget certifikat för HTTPS, så att lösenordet inte skickas okrypterat
+    $cert = $null
+    if ($w.Tumavtryck) { $cert = Get-Item -LiteralPath "Cert:\LocalMachine\My\$($w.Tumavtryck)" -ErrorAction SilentlyContinue }
+    if (-not $cert -or $cert.NotAfter -lt (Get-Date).AddDays(30)) {
+        if ($cert) { Remove-Item -LiteralPath $cert.PSPath -Force -ErrorAction SilentlyContinue }
+        $cert = New-SelfSignedCertificate -DnsName @($env:COMPUTERNAME.ToLower(), 'localhost') `
+                  -CertStoreLocation 'Cert:\LocalMachine\My' -FriendlyName 'AppLimit webbåtkomst' `
+                  -NotAfter (Get-Date).AddYears(5) -KeyAlgorithm RSA -KeyLength 2048 -KeyExportPolicy NonExportable
+        $w.Tumavtryck = $cert.Thumbprint
+    }
+
+    if ($w.Port -and [int]$w.Port -ne $port) { Ta-Bort-Sslbindning ([int]$w.Port) }
+    Ta-Bort-Sslbindning $port
+    $ut = (& netsh.exe http add sslcert "ipport=0.0.0.0:$port" "certhash=$($cert.Thumbprint)" "appid=$WebbAppId" 2>&1) | Out-String
+    if ($LASTEXITCODE -ne 0) { throw "Kunde inte koppla certifikatet till port $($port): $($ut.Trim())" }
+
+    # Brandvägg: bara datorer på samma nätverk, och bara när nätverket är Privat
+    Remove-NetFirewallRule -Name $WebbRegel -ErrorAction SilentlyContinue
+    New-NetFirewallRule -Name $WebbRegel -DisplayName 'AppLimit webbåtkomst' -Direction Inbound -Action Allow `
+        -Protocol TCP -LocalPort $port -RemoteAddress LocalSubnet -Profile Private, Domain -ErrorAction Stop | Out-Null
+
+    $w.Port = $port
+    $w.Pa = $true
+    Spara-Json ([pscustomobject]$w) $WebbFil
+    Logga "Webbåtkomst påslagen på port $port"
+}
+
+function Avaktivera-Webb {
+    Remove-NetFirewallRule -Name $WebbRegel -ErrorAction SilentlyContinue
+    $w = Till-Hash (Las-Json $WebbFil)
+    if ($w.Port) { Ta-Bort-Sslbindning ([int]$w.Port) }
+    if ($w.Count) { $w.Pa = $false; Spara-Json ([pscustomobject]$w) $WebbFil }
+    Logga 'Webbåtkomst avstängd'
+}
+
+# ------------------------------------------------------------------ Webbserver (lokalt API + webbåtkomst)
 function Svara($ctx, [int]$kod, [string]$typ, [string]$text) {
     $r = $ctx.Response
     $r.StatusCode = $kod
@@ -434,6 +739,9 @@ function Webb-Data($konto) {
     $k = Las-Json $KonfigFil
     $varna = 5
     if ($k -and $null -ne $k.VarnaMinuter) { $varna = [int]$k.VarnaMinuter }
+    $totalMin = 0
+    if ($k -and $null -ne $k.TotalMinuter) { $totalMin = [int]$k.TotalMinuter }
+    $idag = Status-Idag
     $granser = @(foreach ($g in @($k.Granser)) {
         if ($g) {
             [pscustomobject]@{ Aktiv = [bool]$g.Aktiv; Namn = [string]$g.Namn; Processer = (@($g.Processer) -join ', ')
@@ -441,6 +749,7 @@ function Webb-Data($konto) {
         }
     })
     [pscustomobject]@{
+        Version          = $Version
         Dator            = $env:COMPUTERNAME
         Konton           = $konton
         Konto            = $u
@@ -449,8 +758,10 @@ function Webb-Data($konto) {
         Inloggningstider = Hamta-Inloggningstider $u
         Tjanst           = Tjanst-Status
         VarnaMinuter     = $varna
+        TotalMinuter     = $totalMin
         Granser          = $granser
-        Status           = @(Status-Rader)
+        Status           = @($idag.Program)
+        Total            = $idag.Total
     }
 }
 
@@ -460,26 +771,28 @@ function Session-Token($req) {
     return $null
 }
 
-function Webb-Login($ctx, $S, $in, $ip) {
+# $kanal: 'lokal' (inställningsfönstret på datorn) eller 'webb'. Spärren räknas var för sig, så att
+# felaktiga försök på datorn inte låser ute föräldern på webben, eller tvärtom.
+function Webb-Login($ctx, $S, $in, $ip, $kanal) {
     $nu = Get-Date
-    if ($nu -lt $S.Sparr) {
-        Svara-Json $ctx 429 @{ fel = ('För många felaktiga försök. Försök igen efter kl. {0:HH:mm:ss}.' -f $S.Sparr) }
+    if ($nu -lt $S.Sparr[$kanal]) {
+        Svara-Json $ctx 429 @{ fel = ('För många felaktiga försök. Försök igen efter kl. {0:HH:mm:ss}.' -f $S.Sparr[$kanal]) }
         return
     }
-    if (Kontrollera-Webblosenord ([string]$in.losenord)) {
-        $S.Fel = 0
+    if (Kontrollera-Losenord ([string]$in.losenord)) {
+        $S.Fel[$kanal] = 0
         foreach ($t in @($S.Sessioner.Keys)) { if ($S.Sessioner[$t] -lt $nu) { $S.Sessioner.Remove($t) } }
         $tok = -join ((Slump-Bytes 32) | ForEach-Object { $_.ToString('x2') })
         $S.Sessioner[$tok] = $nu.AddHours(8)
         $flaggor = 'Path=/; HttpOnly; SameSite=Strict'
-        if ($S.Sakert) { $flaggor += '; Secure' }
+        if ($ctx.Request.IsSecureConnection) { $flaggor += '; Secure' }
         $ctx.Response.AddHeader('Set-Cookie', "AppLimit=$tok; $flaggor")
-        Logga "Inloggning från $ip"
+        Logga $(if ($kanal -eq 'lokal') { "Inloggning i inställningsfönstret ($env:COMPUTERNAME)" } else { "Inloggning från $ip" })
         Svara-Json $ctx 200 @{ ok = $true }
     } else {
-        $S.Fel = $S.Fel + 1
-        if ($S.Fel -ge 5) { $S.Sparr = $nu.AddMinutes([math]::Min(15, [math]::Pow(2, $S.Fel - 5))) }
-        Logga "Fel lösenord från $ip"
+        $S.Fel[$kanal] = [int]$S.Fel[$kanal] + 1
+        if ($S.Fel[$kanal] -ge 5) { $S.Sparr[$kanal] = $nu.AddMinutes([math]::Min(15, [math]::Pow(2, $S.Fel[$kanal] - 5))) }
+        Logga $(if ($kanal -eq 'lokal') { 'Fel lösenord i inställningsfönstret' } else { "Fel lösenord från $ip" })
         Start-Sleep -Milliseconds 500
         Svara-Json $ctx 401 @{ fel = 'Fel lösenord.' }
     }
@@ -490,8 +803,15 @@ function Hantera-Webbanrop($ctx, $S) {
     $vag   = $req.Url.AbsolutePath
     $metod = $req.HttpMethod
     $ip    = [string]$req.RemoteEndPoint.Address
+    # HTTP lyssnar bara på 127.0.0.1, HTTPS (webbåtkomsten) på nätverket
+    $lokal = (-not $req.IsSecureConnection) -and $req.IsLocal -and $req.Url.Port -eq $LokalPort
+    $kanal = $(if ($lokal) { 'lokal' } else { 'webb' })
+    # Skydd mot "DNS rebinding": en webbsida får inte kunna nå det lokala API:t via ett eget domännamn
+    if (-not $req.IsSecureConnection -and $req.Url.Host -notin @('127.0.0.1', 'localhost')) {
+        Svara-Json $ctx 403 @{ fel = 'Ogiltigt anrop.' }; return
+    }
 
-    if ($metod -eq 'GET' -and $vag -eq '/')        { Svara $ctx 200 'text/html; charset=utf-8' (Webb-Html); return }
+    if ($metod -eq 'GET' -and $vag -eq '/')      { Svara $ctx 200 'text/html; charset=utf-8' (Webb-Html); return }
     if ($metod -eq 'GET' -and $vag -eq '/app.css') { Svara $ctx 200 'text/css; charset=utf-8' (Webb-Css); return }
     if ($metod -eq 'GET' -and $vag -eq '/app.js')  { Svara $ctx 200 'text/javascript; charset=utf-8' (Webb-Js); return }
     if ($vag -notlike '/api/*') { Svara-Json $ctx 404 @{ fel = 'Sidan finns inte.' }; return }
@@ -504,7 +824,8 @@ function Hantera-Webbanrop($ctx, $S) {
         if (-not $in) { $in = [pscustomobject]@{} }
     }
 
-    if ($metod -eq 'POST' -and $vag -eq '/api/login') { Webb-Login $ctx $S $in $ip; return }
+    if ($metod -eq 'GET' -and $vag -eq '/api/ping') { Svara-Json $ctx 200 @{ ok = $true; Version = $Version; HarLosenord = (Har-Losenord) }; return }
+    if ($metod -eq 'POST' -and $vag -eq '/api/login') { Webb-Login $ctx $S $in $ip $kanal; return }
 
     $tok = Session-Token $req
     if (-not $tok -or -not $S.Sessioner.ContainsKey($tok) -or $S.Sessioner[$tok] -lt (Get-Date)) {
@@ -518,7 +839,7 @@ function Hantera-Webbanrop($ctx, $S) {
     try {
         switch ("$metod $vag") {
             'GET /api/data'      { $svar = Webb-Data $req.QueryString['konto'] }
-            'GET /api/status'    { $svar = [pscustomobject]@{ Status = @(Status-Rader); Tjanst = Tjanst-Status } }
+            'GET /api/status'    { $idag = Status-Idag; $svar = [pscustomobject]@{ Status = @($idag.Program); Total = $idag.Total; Tjanst = Tjanst-Status } }
             'GET /api/processer' { $svar = [pscustomobject]@{ Program = @(Korande-Program (Webb-Konto $req.QueryString['konto'] -Kravs)) } }
             'GET /api/logg' {
                 $rader = @()
@@ -559,18 +880,43 @@ function Hantera-Webbanrop($ctx, $S) {
                 $v = 0
                 if (-not (Las-Heltal $in.varna ([ref]$v)) -or $v -gt 60) { throw 'Varningstiden måste vara 0-60 minuter.' }
                 $lista = @(Kontrollera-Granser @($in.granser))
-                Spara-Granser $u $v $lista
+                Spara-Granser $u $v $lista (Kontrollera-Total $in.total)
                 $svar = @{ ok = $true }
             }
             'POST /api/forbrukning' {
                 $k = Las-Json $KonfigFil
                 $namn = [string]$in.namn
-                if (-not $k -or -not (@($k.Granser) | Where-Object { $_ -and [string]$_.Namn -eq $namn })) { throw 'Programmet finns inte bland gränserna.' }
+                if ($namn -eq '*') {
+                    if (-not $k -or [int]$k.TotalMinuter -le 0) { throw 'Ingen total tid är inställd.' }
+                } elseif (-not $k -or -not (@($k.Granser) | Where-Object { $_ -and [string]$_.Namn -eq $namn })) { throw 'Programmet finns inte bland gränserna.' }
                 $m = 0
                 if ($in.atgard -eq 'extra' -and (-not (Las-Heltal $in.minuter ([ref]$m)) -or $m -lt 1 -or $m -gt 240)) {
                     throw 'Ogiltigt antal minuter.'
                 }
                 Andra-Forbrukning $namn ([string]$in.atgard) $m
+                $svar = @{ ok = $true }
+            }
+            # --- Bara från inställningsfönstret på datorn ---
+            'GET /api/webb' {
+                if (-not $lokal) { throw 'Det här går bara att göra på datorn.' }
+                $svar = Webb-Info $S
+            }
+            'POST /api/webb' {
+                if (-not $lokal) { throw 'Webbåtkomsten går bara att slå på eller av på datorn.' }
+                if ($in.pa -eq $true) {
+                    $p = 0
+                    if (-not (Las-Heltal $in.port ([ref]$p))) { throw 'Ogiltig port.' }
+                    Aktivera-Webb $p
+                } else { Avaktivera-Webb }
+                $S.Omstart = $true      # servern startas om av tjänsten och lyssnar då på rätt portar
+                $svar = @{ ok = $true }
+            }
+            'POST /api/losenord' {
+                if (-not $lokal) { throw 'Lösenordet går bara att byta på datorn.' }
+                if (-not (Kontrollera-Losenord ([string]$in.nuvarande))) { throw 'Det nuvarande lösenordet stämmer inte.' }
+                Satt-Losenord ([string]$in.nytt)
+                # Alla andra (t.ex. inloggade på webben) loggas ut
+                foreach ($t in @($S.Sessioner.Keys)) { if ($t -ne $tok) { $S.Sessioner.Remove($t) } }
                 $svar = @{ ok = $true }
             }
             default { Svara-Json $ctx 404 @{ fel = 'Okänt anrop.' }; return }
@@ -582,25 +928,56 @@ function Hantera-Webbanrop($ctx, $S) {
     Svara-Json $ctx 200 $svar
 }
 
-function Kor-Webbserver([string]$prefix) {
-    $S = @{ Sessioner = @{}; Fel = 0; Sparr = [datetime]::MinValue; Sakert = ($prefix -like 'https:*') }
+function Ny-Lyssnare([string[]]$prefix) {
     $lyss = New-Object Net.HttpListener
-    $lyss.Prefixes.Add($prefix)
+    foreach ($p in $prefix) { $lyss.Prefixes.Add($p) }
     $lyss.Start()
     try {
         $lyss.TimeoutManager.EntityBody = [TimeSpan]::FromSeconds(15)
         $lyss.TimeoutManager.HeaderWait = [TimeSpan]::FromSeconds(15)
     } catch { }
-    Logga "Webbåtkomsten startad ($prefix)"
-    while ($lyss.IsListening) {
-        $ctx = $lyss.GetContext()
-        try { Hantera-Webbanrop $ctx $S }
-        catch {
-            Logga "Fel i webbåtkomsten: $($_.Exception.Message)"
-            try { Svara-Json $ctx 500 @{ fel = 'Något gick fel.' } } catch { }
+    return $lyss
+}
+
+# Lyssnar alltid på 127.0.0.1 (inställningsfönstret) och, om webbåtkomsten är på, även på nätverket.
+# När webbåtkomsten slås på/av ($S.Omstart) byggs lyssnaren om. Inloggningarna ($S.Sessioner) finns kvar.
+function Kor-Server($S) {
+    while ($true) {
+        $lyss = Starta-Lyssnare $S
+        while ($lyss.IsListening -and -not $S.Omstart) {
+            $ctx = $lyss.GetContext()
+            $script:LoggTillagg = $(if ($ctx.Request.IsSecureConnection) { '  [webb]' } else { '' })
+            try { Hantera-Webbanrop $ctx $S }
+            catch {
+                Logga "Fel i servern: $($_.Exception.Message)"
+                try { Svara-Json $ctx 500 @{ fel = 'Något gick fel.' } } catch { }
+            }
+            finally { try { $ctx.Response.Close() } catch { } }
         }
-        finally { try { $ctx.Response.Close() } catch { } }
+        $script:LoggTillagg = ''
+        try { $lyss.Close() } catch { }
+        $S.Omstart = $false
     }
+}
+
+function Starta-Lyssnare($S) {
+    $S.WebbAktiv = $false; $S.WebbFel = ''
+    $w = Las-Json $WebbFil
+    $port = $StandardPort
+    if ($w -and $w.Port) { $port = [int]$w.Port }
+    $lyss = $null
+    if ($w -and $w.Pa -and $w.Hash) {
+        try {
+            $lyss = Ny-Lyssnare @($LokalUrl, "https://+:$($port)/")
+            $S.WebbAktiv = $true
+        } catch {
+            $S.WebbFel = $_.Exception.Message
+            Logga "Webbåtkomsten kunde inte starta på port $($port): $($S.WebbFel)"
+        }
+    }
+    if (-not $lyss) { $lyss = Ny-Lyssnare @($LokalUrl) }
+    Logga $(if ($S.WebbAktiv) { "Servern lyssnar ($LokalUrl och webbåtkomst på port $port)" } else { "Servern lyssnar ($LokalUrl)" })
+    return $lyss
 }
 
 # ---- Webbsidan ----
@@ -658,7 +1035,7 @@ function Webb-Html {
     <div class="tabellRam">
       <table class="granser">
         <thead><tr>
-          <th>På</th><th>Namn</th><th>Processnamn (utan .exe)</th><th>Min/dag</th><th>Paus efter (min)</th><th>Pausens längd (min)</th><th></th>
+          <th>På</th><th>Namn</th><th>Processnamn (utan .exe)</th><th>Egen gräns (min/dag)</th><th>Paus efter (min)</th><th>Pausens längd (min)</th><th></th>
         </tr></thead>
         <tbody id="granserRader"></tbody>
       </table>
@@ -668,10 +1045,18 @@ function Webb-Html {
       <button id="franKorande" class="sekundar">Lägg till från körande program…</button>
     </div>
     <div class="knappar">
+      <label for="totalTim"><strong>Total tid per dag, alla program tillsammans</strong></label>
+      <input type="number" id="totalTim" min="0" max="24" class="kort-tal" aria-label="Timmar"> tim
+      <input type="number" id="totalMin" min="0" max="59" step="5" class="kort-tal" aria-label="Minuter"> min
+      <span class="dim liten">(0 = ingen totalgräns)</span>
+    </div>
+    <div class="knappar">
       <label for="varna">Varna så här många minuter innan</label>
       <input type="number" id="varna" min="0" max="60" class="kort-tal">
     </div>
     <div class="knappar"><button id="sparaGranser" class="primar">Spara programgränser</button></div>
+    <p class="dim liten">Lämna <em>Egen gräns</em> tom så räknas programmet bara mot den totala tiden. Fyller du i båda gäller den som tar slut först.
+    Tiden räknas en gång även om flera program är igång samtidigt.</p>
     <p class="dim liten">Paus efter 60 och Pausens längd 15 = efter en timmes spelande stängs programmet och går inte att starta på 15 minuter. 0 = ingen paus.
     Flera processnamn på samma rad (med komma) delar på tiden. Processnamnet hittar du i Aktivitetshanteraren &gt; Information.</p>
   </section>
@@ -919,7 +1304,7 @@ function Webb-Js {
     document.title = 'AppLimit – ' + d.Dator;
     renderKonto(d);
     renderTjanst(d.Tjanst);
-    renderStatus(d.Status);
+    renderStatus(d.Status, d.Total);
     $('#tiderText').textContent = d.Inloggningstider;
     if (!granserAndrade) renderGranser(d);
     renderGranserInfo(d);
@@ -927,7 +1312,7 @@ function Webb-Js {
 
   async function uppdateraStatus() {
     const s = await api('GET', '/api/status');
-    renderStatus(s.Status);
+    renderStatus(s.Status, s.Total);
     renderTjanst(s.Tjanst);
   }
 
@@ -943,24 +1328,47 @@ function Webb-Js {
 
   function renderTjanst(t) {
     const b = $('#tjanst');
-    b.textContent = 'Programbevakning: ' + t.Text;
+    b.textContent = 'AppLimit-tjänsten: ' + t.Text;
     b.className = 'bricka ' + t.Niva;
   }
 
   // ---- Status idag ----
-  function renderStatus(lista) {
+  function renderStatus(lista, total) {
     const c = $('#statusLista');
-    if (!lista.length) {
+    if (!lista.length && !total) {
       c.replaceChildren(el('p', { class: 'dim', textContent: 'Inga programgränser ännu. Lägg till program under fliken Programgränser.' }));
       return;
     }
-    c.replaceChildren(...lista.map((p) => {
-      const slut = p.Aktiv && p.KvarMin <= 0;
-      const andel = p.GransMin > 0 ? Math.min(100, Math.round(100 * p.AnvantMin / p.GransMin)) : 100;
+    const kort = [];
+    if (total) {
+      const slutT = total.KvarMin <= 0;
+      const fyllT = el('span');
+      fyllT.style.width = Math.min(100, Math.round(100 * total.AnvantMin / total.GransMin)) + '%';
+      kort.push(el('div', { class: 'kort program' + (slutT ? ' slut' : '') },
+        el('div', { class: 'rad' },
+          el('span', { class: 'namn', textContent: 'Alla program (totalt)' }),
+          el('span', { class: 'kvar', textContent: slutT ? 'Slut för idag' : total.KvarMin + ' min kvar' })),
+        el('div', { class: 'stapel', role: 'presentation' }, fyllT),
+        el('div', { class: 'rad dim liten' },
+          el('span', { textContent: total.AnvantMin + ' av ' + total.GransMin + ' min använt, alla program tillsammans' })),
+        el('div', { class: 'knappar' },
+          el('button', { class: 'sekundar liten', textContent: '+15 min', onclick: () => andra('*', 'extra', 15) }),
+          el('button', { class: 'sekundar liten', textContent: '+30 min', onclick: () => andra('*', 'extra', 30) }),
+          el('button', { class: 'sekundar liten', textContent: 'Nollställ', onclick: () => andra('*', 'nollstall') }))));
+    }
+    c.replaceChildren(...kort, ...lista.map((p) => {
+      const egen = p.EgenGrans !== false;
+      const utanGrans = !egen && !total;
+      const slut = p.Aktiv && !utanGrans && p.KvarMin <= 0;
+      const namnare = egen ? p.GransMin : (total ? total.GransMin : 0);
+      const anvant = egen ? p.AnvantMin : (total ? total.AnvantMin : 0);
+      const andel = namnare > 0 ? Math.min(100, Math.round(100 * anvant / namnare)) : 0;
       const fyllning = el('span');
       fyllning.style.width = andel + '%';
       let kvar = 'Ingen gräns (avstängd)';
-      if (p.Aktiv) kvar = slut ? 'Slut för idag' : p.KvarMin + ' min kvar';
+      if (p.Aktiv) kvar = slut ? 'Slut för idag' : (utanGrans ? 'Ingen tidsgräns' : p.KvarMin + ' min kvar');
+      const anvText = egen ? p.AnvantMin + ' av ' + p.GransMin + ' min använt'
+                           : p.AnvantMin + ' min använt' + (total ? ' (delar på den totala tiden)' : '');
       const knappar = el('div', { class: 'knappar' },
         el('button', { class: 'sekundar liten', textContent: '+15 min', onclick: () => andra(p.Namn, 'extra', 15) }),
         el('button', { class: 'sekundar liten', textContent: '+30 min', onclick: () => andra(p.Namn, 'extra', 30) }),
@@ -972,17 +1380,18 @@ function Webb-Js {
           el('span', { class: 'kvar', textContent: kvar })),
         el('div', { class: 'stapel', role: 'presentation' }, fyllning),
         el('div', { class: 'rad dim liten' },
-          el('span', { textContent: p.AnvantMin + ' av ' + p.GransMin + ' min använt' }),
+          el('span', { textContent: anvText }),
           el('span', { class: 'pausText', textContent: p.Aktiv ? p.Paus : '' })),
         knappar);
     }));
   }
 
-  async function andra(namn, atgard, minuter) {
+  async function andra(id, atgard, minuter) {
+    const namn = id === '*' ? 'den totala tiden' : id;
     if (atgard === 'nollstall' && !confirm('Nollställa dagens använda tid för ' + namn + '?')) return;
     const klar = { extra: minuter + ' min extra till ' + namn + '.', nollstall: namn + ' är nollställt.', avbrytpaus: 'Pausen för ' + namn + ' är avbruten.' }[atgard];
     await forsok(async () => {
-      await api('POST', '/api/forbrukning', { namn, atgard, minuter });
+      await api('POST', '/api/forbrukning', { namn: id, atgard, minuter });
       await uppdateraStatus();
     }, klar);
   }
@@ -990,11 +1399,15 @@ function Webb-Js {
   // ---- Programgränser ----
   function granserRad(g) {
     const tal = (f, v) => el('input', { type: 'number', min: '0', max: '1440', step: '1', value: String(v), 'data-f': f, 'aria-label': f });
+    // 1440 eller tomt = ingen egen gräns, bara den totala tiden
+    const egen = (g.Minuter === '' || Number(g.Minuter) >= 1440) ? '' : g.Minuter;
+    const minFalt = tal('Minuter', egen);
+    minFalt.placeholder = 'bara totalen';
     const tr = el('tr', null,
       el('td', { class: 'mitt' }, el('input', { type: 'checkbox', checked: g.Aktiv, 'data-f': 'Aktiv', 'aria-label': 'På' })),
       el('td', null, el('input', { type: 'text', value: g.Namn, maxLength: 60, placeholder: 't.ex. Minecraft', 'data-f': 'Namn', 'aria-label': 'Namn' })),
       el('td', null, el('input', { type: 'text', value: g.Processer, placeholder: 't.ex. javaw, Minecraft.Windows', 'data-f': 'Processer', 'aria-label': 'Processnamn' })),
-      el('td', null, tal('Minuter', g.Minuter)),
+      el('td', null, minFalt),
       el('td', null, tal('PausEfter', g.PausEfter)),
       el('td', null, tal('PausLangd', g.PausLangd)),
       el('td', null, el('button', { class: 'ta-bort', title: 'Ta bort raden', 'aria-label': 'Ta bort raden', textContent: '✕',
@@ -1002,10 +1415,16 @@ function Webb-Js {
     return tr;
   }
 
-  function tomRad() { return { Aktiv: true, Namn: '', Processer: '', Minuter: 60, PausEfter: 0, PausLangd: 0 }; }
+  function totalValt() { return (Number($('#totalTim').value) || 0) * 60 + (Number($('#totalMin').value) || 0); }
+  // Med en total tid behövs oftast ingen egen gräns per program
+  function standardMinuter() { return totalValt() > 0 ? '' : 60; }
+  function tomRad() { return { Aktiv: true, Namn: '', Processer: '', Minuter: standardMinuter(), PausEfter: 0, PausLangd: 0 }; }
 
   function renderGranser(d) {
     $('#varna').value = d.VarnaMinuter;
+    const tot = Math.max(0, Math.min(1440, d.TotalMinuter || 0));
+    $('#totalTim').value = Math.floor(tot / 60);
+    $('#totalMin').value = tot % 60;
     const rader = d.Granser.length ? d.Granser : [tomRad()];
     $('#granserRader').replaceChildren(...rader.map(granserRad));
     granserAndrade = false;
@@ -1032,6 +1451,7 @@ function Webb-Js {
   }
 
   $('#granserRader').addEventListener('input', () => { granserAndrade = true; });
+  for (const id of ['#totalTim', '#totalMin', '#varna']) $(id).addEventListener('input', () => { granserAndrade = true; });
   $('#nyRad').addEventListener('click', () => {
     const tr = granserRad(tomRad());
     $('#granserRader').append(tr);
@@ -1040,7 +1460,7 @@ function Webb-Js {
   });
 
   $('#sparaGranser').addEventListener('click', () => forsok(async () => {
-    await api('POST', '/api/granser', { konto, varna: $('#varna').value, granser: samlaGranser() });
+    await api('POST', '/api/granser', { konto, varna: $('#varna').value, total: totalValt(), granser: samlaGranser() });
     granserAndrade = false;
     await laddaData();
   }, 'Programgränserna är sparade för ' + konto + '. De börjar gälla inom 10 sekunder.'));
@@ -1065,7 +1485,7 @@ function Webb-Js {
       const tom = !tr.querySelector('[data-f="Namn"]').value.trim() && !tr.querySelector('[data-f="Processer"]').value.trim();
       if (tom) tr.remove();
     }
-    for (const n of valda) $('#granserRader').append(granserRad({ Aktiv: true, Namn: n, Processer: n, Minuter: 60, PausEfter: 0, PausLangd: 0 }));
+    for (const n of valda) $('#granserRader').append(granserRad({ Aktiv: true, Namn: n, Processer: n, Minuter: standardMinuter(), PausEfter: 0, PausLangd: 0 }));
     granserAndrade = true;
     toast('Lagt till ' + valda.length + ' program. Glöm inte att spara.');
   });
@@ -1137,8 +1557,8 @@ function Webb-Js {
 '@
 }
 
-# ================================================================== TJÄNST
-# Körs i bakgrunden av den schemalagda uppgiften (som SYSTEM).
+# ================================================================== BEVAKNING
+# Startas av Windows-tjänsten AppLimit (som SYSTEM).
 if ($Tjanst) {
     $msgExe = Join-Path $env:SystemRoot 'System32\msg.exe'
     function Skicka($anv, $text) { if (Test-Path $msgExe) { & $msgExe $anv /TIME:60 $text *> $null } }
@@ -1158,7 +1578,11 @@ if ($Tjanst) {
             if ($delta -lt 0 -or $delta -gt 60) { $delta = 10 }   # t.ex. efter viloläge
 
             $k = Las-Json $KonfigFil
-            if (-not $k -or -not $k.Anvandare) { continue }
+            if (-not $k -or -not $k.Anvandare) {
+                # Inga gränser ännu - skriv ändå status så att det syns att bevakningen lever
+                try { Spara-Json ([pscustomobject]@{ Uppdaterad = $nu.ToString('o'); Anvandare = ''; Program = @() }) $StatusFil } catch { }
+                continue
+            }
             $anvNamn = [string]$k.Anvandare
 
             $idag = $nu.ToString('yyyy-MM-dd')
@@ -1168,12 +1592,18 @@ if ($Tjanst) {
             $procs  = Anvandarens-Processer $anvNamn
             $andrad = $false
             $varna  = 5; if ($null -ne $k.VarnaMinuter) { $varna = [int]$k.VarnaMinuter }
-            $status = New-Object System.Collections.ArrayList
+            # Total tid för alla program tillsammans (0 = ingen totalgräns)
+            $totalGrans = 0.0; if ($null -ne $k.TotalMinuter) { $totalGrans = [double]$k.TotalMinuter * 60 }
+            $harTotal   = ($totalGrans -gt 0)
+            $totalSlut  = ($harTotal -and [double]$st.Total -ge $totalGrans)
+            $raknade    = $false          # har något program räknat tid det här varvet?
+            $igang      = @()             # träffar för alla aktiva gränser, ifall totaltiden tar slut nu
 
             foreach ($g in @($k.Granser)) {
                 if (-not $g) { continue }
                 $namn      = [string]$g.Namn
                 $grans     = [double]$g.Minuter * 60
+                $egen      = ([int]$g.Minuter -lt $IngenGrans)
                 $pausEfter = [double]$g.PausEfter * 60
                 $pausLangd = [double]$g.PausLangd * 60
                 $harPaus   = ($pausEfter -gt 0 -and $pausLangd -gt 0)
@@ -1189,87 +1619,107 @@ if ($Tjanst) {
                     }
                 }
 
-                if ($g.Aktiv) {
-                    $namnLista = @($g.Processer | ForEach-Object { ([string]$_).Trim() -replace '\.exe$', '' } | Where-Object { $_ })
-                    $traffar   = @($procs | Where-Object { $namnLista -contains $_.ProcessName })
-                    $nyckel    = $namn
+                if (-not $g.Aktiv) { continue }
+                $namnLista = @($g.Processer | ForEach-Object { ([string]$_).Trim() -replace '\.exe$', '' } | Where-Object { $_ })
+                $traffar   = @($procs | Where-Object { $namnLista -contains $_.ProcessName })
+                if ($traffar.Count -eq 0) { continue }
+                $igang += $traffar
+                $nyckel     = $namn
+                $kanMeddela = (-not $stoppad[$nyckel]) -or (($nu - $stoppad[$nyckel]).TotalSeconds -gt 60)
 
-                    if ($traffar.Count -gt 0) {
-                        $kanMeddela = (-not $stoppad[$nyckel]) -or (($nu - $stoppad[$nyckel]).TotalSeconds -gt 60)
+                if ($totalSlut) {
+                    Stoppa $traffar
+                    if ($kanMeddela) { Skicka $anvNamn "Den totala tiden för idag är slut. $namn stängs."; $stoppad[$nyckel] = $nu }
+                }
+                elseif ($pausSlut) {
+                    Stoppa $traffar
+                    if ($kanMeddela) { Skicka $anvNamn ("Paus! $namn kan startas igen kl. {0:HH:mm}." -f $pausSlut); $stoppad[$nyckel] = $nu }
+                }
+                elseif ($anv -ge $grans) {
+                    Stoppa $traffar
+                    if ($kanMeddela) { Skicka $anvNamn "Tiden för $namn är slut för idag."; Logga "Stoppade $namn (dagens tid slut)"; $stoppad[$nyckel] = $nu }
+                }
+                else {
+                    # Har programmet varit avstängt minst lika länge som pausen? Då räknas det som paus.
+                    if ($harPaus -and $st.SenastIgang[$namn]) {
+                        if (($nu - (Till-Tid $st.SenastIgang[$namn])).TotalSeconds -ge $pausLangd) { $st.Sammanhang[$namn] = 0.0 }
+                    }
+                    $anv += $delta
+                    $samm = [double]$st.Sammanhang[$namn] + $delta
+                    $st.Sekunder[$namn] = $anv; $st.Sammanhang[$namn] = $samm
+                    $st.SenastIgang[$namn] = $nu.ToString('o'); $andrad = $true
+                    $raknade = $true
 
-                        if ($pausSlut) {
-                            Stoppa $traffar
-                            if ($kanMeddela) { Skicka $anvNamn ("Paus! $namn kan startas igen kl. {0:HH:mm}." -f $pausSlut); $stoppad[$nyckel] = $nu }
-                        }
-                        elseif ($anv -ge $grans) {
-                            Stoppa $traffar
-                            if ($kanMeddela) { Skicka $anvNamn "Tiden för $namn är slut för idag."; Logga "Stoppade $namn (dagens tid slut)"; $stoppad[$nyckel] = $nu }
-                        }
-                        else {
-                            # Har programmet varit avstängt minst lika länge som pausen? Då räknas det som paus.
-                            if ($harPaus -and $st.SenastIgang[$namn]) {
-                                if (($nu - (Till-Tid $st.SenastIgang[$namn])).TotalSeconds -ge $pausLangd) { $st.Sammanhang[$namn] = 0.0 }
-                            }
-                            $anv += $delta
-                            $samm = [double]$st.Sammanhang[$namn] + $delta
-                            $st.Sekunder[$namn] = $anv; $st.Sammanhang[$namn] = $samm
-                            $st.SenastIgang[$namn] = $nu.ToString('o'); $andrad = $true
+                    if ($anv -ge $grans) {
+                        Stoppa $traffar
+                        Skicka $anvNamn "Tiden för $namn är slut för idag."
+                        Logga "Stoppade $namn (dagens tid slut)"; $stoppad[$nyckel] = $nu
+                    }
+                    elseif ($harPaus -and $samm -ge $pausEfter) {
+                        $ps = $nu.AddSeconds($pausLangd)
+                        $st.PausSlut[$namn] = $ps.ToString('o')
+                        Stoppa $traffar
+                        Skicka $anvNamn ("Dags för paus! $namn kan startas igen kl. {0:HH:mm}." -f $ps)
+                        Logga ("Paus för $namn till {0:HH:mm}" -f $ps); $stoppad[$nyckel] = $nu
+                    }
+                    else {
+                        # Varna för programmets egen gräns, om den tar slut före den totala tiden
+                        $kvarDag   = $grans - $anv
+                        $kvarTotal = $(if ($harTotal) { $totalGrans - [double]$st.Total - $delta } else { [double]::MaxValue })
+                        if ($egen -and $kvarDag -le $varna * 60 -and $kvarDag -le $kvarTotal) {
+                            if (-not $varnad["dag:$namn"]) { Skicka $anvNamn "$($namn): $([math]::Ceiling($kvarDag / 60)) minuter kvar idag."; $varnad["dag:$namn"] = $true }
+                        } elseif ($kvarDag -gt $varna * 60) { $varnad["dag:$namn"] = $false }
 
-                            if ($anv -ge $grans) {
-                                Stoppa $traffar
-                                Skicka $anvNamn "Tiden för $namn är slut för idag."
-                                Logga "Stoppade $namn (dagens tid slut)"; $stoppad[$nyckel] = $nu
-                            }
-                            elseif ($harPaus -and $samm -ge $pausEfter) {
-                                $ps = $nu.AddSeconds($pausLangd)
-                                $st.PausSlut[$namn] = $ps.ToString('o')
-                                Stoppa $traffar
-                                Skicka $anvNamn ("Dags för paus! $namn kan startas igen kl. {0:HH:mm}." -f $ps)
-                                Logga ("Paus för $namn till {0:HH:mm}" -f $ps); $stoppad[$nyckel] = $nu
-                            }
-                            else {
-                                $kvarDag = $grans - $anv
-                                if ($kvarDag -le $varna * 60) {
-                                    if (-not $varnad["dag:$namn"]) { Skicka $anvNamn "$($namn): $([math]::Ceiling($kvarDag / 60)) minuter kvar idag."; $varnad["dag:$namn"] = $true }
-                                } else { $varnad["dag:$namn"] = $false }
-
-                                if ($harPaus) {
-                                    $tillPaus = $pausEfter - $samm
-                                    if ($tillPaus -le $varna * 60 -and $tillPaus -lt $kvarDag) {
-                                        if (-not $varnad["paus:$namn"]) { Skicka $anvNamn "$($namn): paus om $([math]::Ceiling($tillPaus / 60)) minuter."; $varnad["paus:$namn"] = $true }
-                                    } else { $varnad["paus:$namn"] = $false }
-                                }
-                            }
+                        if ($harPaus) {
+                            $tillPaus = $pausEfter - $samm
+                            if ($tillPaus -le $varna * 60 -and $tillPaus -lt [math]::Min($kvarDag, $kvarTotal)) {
+                                if (-not $varnad["paus:$namn"]) { Skicka $anvNamn "$($namn): paus om $([math]::Ceiling($tillPaus / 60)) minuter."; $varnad["paus:$namn"] = $true }
+                            } else { $varnad["paus:$namn"] = $false }
                         }
                     }
                 }
-
-                [void]$status.Add([pscustomobject]@{
-                    Namn      = $namn
-                    Aktiv     = [bool]$g.Aktiv
-                    AnvantMin = [int][math]::Floor($anv / 60)
-                    GransMin  = [int]$g.Minuter
-                    KvarMin   = [int][math]::Ceiling([math]::Max(0, $grans - $anv) / 60)
-                    Paus      = $(if ($g.Aktiv) { Paus-Text $g $st $nu } else { '' })
-                })
             }
 
+            # Den totala tiden räknas en gång per varv, även om flera program var igång samtidigt
+            if ($harTotal -and $raknade) {
+                $st.Total = [double]$st.Total + $delta; $andrad = $true
+                $kvarTotal = $totalGrans - [double]$st.Total
+                if ($kvarTotal -le 0) {
+                    Stoppa $igang
+                    Skicka $anvNamn 'Den totala tiden för idag är slut. Programmen stängs.'
+                    Logga 'Stoppade alla program (den totala tiden är slut)'
+                    foreach ($g in @($k.Granser)) { if ($g) { $stoppad[[string]$g.Namn] = $nu } }
+                }
+                elseif ($kvarTotal -le $varna * 60) {
+                    if (-not $varnad['total']) { Skicka $anvNamn "$([math]::Ceiling($kvarTotal / 60)) minuter kvar av dagens totala tid."; $varnad['total'] = $true }
+                }
+                else { $varnad['total'] = $false }
+            }
+            elseif ($harTotal -and ($totalGrans - [double]$st.Total) -gt $varna * 60) { $varnad['total'] = $false }   # t.ex. efter extra tid
+
             if ($andrad) { Spara-Tillstand $idag $st }
-            try { Spara-Json ([pscustomobject]@{ Uppdaterad = $nu.ToString('o'); Anvandare = $anvNamn; Program = @($status) }) $StatusFil } catch { }
+            $total  = Total-Info $k $st
+            $status = @(foreach ($g in @($k.Granser)) { if ($g) { Program-Status $g $st $nu $total } })
+            try { Spara-Json ([pscustomobject]@{ Uppdaterad = $nu.ToString('o'); Anvandare = $anvNamn; Total = $total; Program = $status }) $StatusFil } catch { }
+            try {
+                $inloggSlut = $null
+                try { $inloggSlut = Inloggning-Slut (Las-Tillatna $anvNamn) $nu } catch { }
+                [IO.File]::WriteAllText($MinTidFil, (Min-Tid-Html $anvNamn $status $inloggSlut $nu $total), (New-Object Text.UTF8Encoding $false))
+            } catch { }
         }
         catch { Logga "Fel: $($_.Exception.Message)" }
     }
 }
 
-# ================================================================== WEBBÅTKOMST
-# Körs i bakgrunden av den schemalagda uppgiften AppLimitWebb (som SYSTEM).
-if ($Webb) {
-    $LoggTillagg = '  [webb]'
-    $w = Las-Json $WebbFil
-    $port = $StandardPort
-    if ($w -and $w.Port) { $port = [int]$w.Port }
-    try { Kor-Webbserver "https://+:$($port)/" }
-    catch { Logga "Webbåtkomsten stoppade: $($_.Exception.Message)"; exit 1 }
+# ================================================================== SERVER (lokalt API + webbåtkomst)
+# Startas av Windows-tjänsten AppLimit (som SYSTEM). Tjänsten startar om den om den stannar.
+if ($Server -or $Webb) {
+    Sakra-Mappar
+    $S = @{ Sessioner = @{}; Fel = @{ lokal = 0; webb = 0 }
+            Sparr = @{ lokal = [datetime]::MinValue; webb = [datetime]::MinValue }
+            Omstart = $false; WebbAktiv = $false; WebbFel = '' }
+    try { Kor-Server $S }
+    catch { Logga "Servern stoppade: $($_.Exception.Message)"; exit 1 }
     exit
 }
 
@@ -1304,9 +1754,7 @@ if ($Visa) {
             if ($null -eq $t) { $lblInlogg.Text = 'Du har ingen gräns för inloggningstid.' }
             else {
                 $nu = Get-Date
-                $l = [int]$nu.DayOfWeek * 24 + $nu.Hour
-                $slut = $null
-                for ($i = 0; $i -lt 168; $i++) { if (-not $t[($l + $i) % 168]) { $slut = $nu.Date.AddHours($nu.Hour + $i); break } }
+                $slut = Inloggning-Slut $t $nu
                 if (-not $slut) { $lblInlogg.Text = '' }
                 elseif ($slut.Date -eq $nu.Date) { $lblInlogg.Text = ('Datortid idag till kl. {0:HH:mm}' -f $slut) }
                 else { $lblInlogg.Text = ('Datortid till {0:dddd} kl. {0:HH:mm}' -f $slut) }
@@ -1318,13 +1766,23 @@ if ($Visa) {
         try { $s = Las-Json $StatusFil } catch { }
         $gridV.Rows.Clear()
         if (-not $s) { $lblUppd.Text = 'Ingen information ännu.'; return }
+        $tot = $s.Total
+        if ($tot) {
+            $kvar = $(if ($tot.KvarMin -le 0) { 'Slut för idag' } else { "$($tot.KvarMin) min (av $($tot.GransMin))" })
+            $i = $gridV.Rows.Add('Alla program (totalt)', $kvar, '')
+            $gridV.Rows[$i].DefaultCellStyle.Font = New-Object Drawing.Font('Segoe UI', 10, [Drawing.FontStyle]::Bold)
+            if ($tot.KvarMin -le 0) { $gridV.Rows[$i].DefaultCellStyle.ForeColor = [Drawing.Color]::DarkRed }
+        }
         foreach ($p in @($s.Program)) {
             if (-not $p) { continue }
-            if (-not $p.Aktiv) { $kvar = 'Ingen gräns' }
+            $egen = ($p.EgenGrans -ne $false)
+            $utanGrans = (-not $egen -and -not $tot)
+            if (-not $p.Aktiv -or $utanGrans) { $kvar = 'Ingen gräns' }
             elseif ($p.KvarMin -le 0) { $kvar = 'Slut för idag' }
-            else { $kvar = "$($p.KvarMin) min (av $($p.GransMin))" }
+            elseif ($egen) { $kvar = "$($p.KvarMin) min (av $($p.GransMin))" }
+            else { $kvar = "$($p.KvarMin) min (delad tid)" }
             $i = $gridV.Rows.Add($p.Namn, $kvar, $p.Paus)
-            if ($p.Aktiv -and $p.KvarMin -le 0) { $gridV.Rows[$i].DefaultCellStyle.ForeColor = [Drawing.Color]::DarkRed }
+            if ($p.Aktiv -and -not $utanGrans -and $p.KvarMin -le 0) { $gridV.Rows[$i].DefaultCellStyle.ForeColor = [Drawing.Color]::DarkRed }
             elseif ($p.Paus -like 'Paus till*') { $gridV.Rows[$i].DefaultCellStyle.ForeColor = [Drawing.Color]::DarkOrange }
         }
         $gridV.ClearSelection()
@@ -1349,20 +1807,7 @@ if ($Visa) {
     exit
 }
 
-# ================================================================== INSTÄLLNINGAR (admin)
-
-$arAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
-             [Security.Principal.WindowsBuiltInRole]::Administrator)
-if (-not $arAdmin) {
-    try {
-        Start-Process $PsExe -Verb RunAs -ArgumentList "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$PSCommandPath`""
-    } catch {
-        Add-Type -AssemblyName System.Windows.Forms
-        [Windows.Forms.MessageBox]::Show('Inställningarna kräver administratörsbehörighet.', 'AppLimit', 'OK', 'Stop') | Out-Null
-    }
-    exit
-}
-
+# ================================================================== INSTÄLLNINGAR OCH INSTALLATION
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 [Windows.Forms.Application]::EnableVisualStyles()
 
@@ -1371,6 +1816,77 @@ function Meddela($text, $ikon = 'Information') {
 }
 function Fraga($text) {
     return ([Windows.Forms.MessageBox]::Show($text, 'AppLimit', 'YesNo', 'Question') -eq 'Yes')
+}
+
+function Ar-Windows-Admin {
+    ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
+        [Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+
+# Kör det här skriptet som Windows-administratör i ett visst läge och väntar tills det är klart
+function Kor-Som-Admin([string]$lage) {
+    try {
+        Start-Process $PsExe -Verb RunAs -Wait -ArgumentList "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$PSCommandPath`" $lage"
+        return $true
+    } catch {
+        Meddela 'Det här kräver ett Windows-administratörskonto. Försök igen och logga in som administratör när Windows frågar.' 'Warning'
+        return $false
+    }
+}
+
+# Returnerar $null (avbrutet), @{ Glomt = $true }, @{ Fel = '...' } eller @{ Losen = '...' }
+function Losenord-Dialog([string]$rubrik, [string]$text, [switch]$Nytt, [switch]$Glomt) {
+    $d = New-Object Windows.Forms.Form
+    $d.Text = $rubrik
+    $d.StartPosition = 'CenterScreen'
+    $d.FormBorderStyle = 'FixedDialog'; $d.MaximizeBox = $false; $d.MinimizeBox = $false
+    $d.TopMost = $true; $d.ShowInTaskbar = $true
+    $d.Font = New-Object Drawing.Font('Segoe UI', 9)
+    $lbl = Ny Label 12 12 356 42 $text
+    $t1 = Ny TextBox 12 58 356 24
+    $t1.UseSystemPasswordChar = $true
+    $d.Controls.AddRange(@($lbl, $t1))
+    $y = 92
+    $t2 = $null
+    if ($Nytt) {
+        $l2 = Ny Label 12 92 356 20 'Upprepa lösenordet:'
+        $t2 = Ny TextBox 12 114 356 24
+        $t2.UseSystemPasswordChar = $true
+        $d.Controls.AddRange(@($l2, $t2))
+        $y = 148
+    }
+    $ok = Ny Button 192 $y 85 28 'OK'; $ok.DialogResult = 'OK'
+    $av = Ny Button 283 $y 85 28 'Avbryt'; $av.DialogResult = 'Cancel'
+    $d.AcceptButton = $ok; $d.CancelButton = $av
+    $d.Controls.AddRange(@($ok, $av))
+    if ($Glomt) {
+        $lnk = New-Object Windows.Forms.LinkLabel
+        $lnk.Location = New-Object Drawing.Point(12, ($y + 6))
+        $lnk.Size = New-Object Drawing.Size(170, 20)
+        $lnk.Text = 'Glömt lösenordet?'
+        $lnk.Add_LinkClicked({ $this.FindForm().DialogResult = 'Retry' })
+        $d.Controls.Add($lnk)
+    }
+    $d.ClientSize = New-Object Drawing.Size(380, ($y + 42))
+    $d.Add_Shown({ $this.Activate() })
+    try {
+        $r = $d.ShowDialog()
+        if ($r -eq 'Retry') { return @{ Glomt = $true } }
+        if ($r -ne 'OK') { return $null }
+        if ($Nytt -and $t1.Text -cne $t2.Text) { return @{ Fel = 'Lösenorden är inte likadana.' } }
+        return @{ Losen = $t1.Text }
+    } finally { $d.Dispose() }
+}
+
+function Fraga-Nytt-Losenord([string]$text) {
+    while ($true) {
+        $r = Losenord-Dialog 'AppLimit - adminlösenord' $text -Nytt
+        if (-not $r) { return $null }
+        if ($r.Fel) { Meddela $r.Fel 'Warning'; continue }
+        if ($r.Losen.Length -lt 8) { Meddela 'Lösenordet måste vara minst 8 tecken.' 'Warning'; continue }
+        if ($r.Losen.Length -gt 200) { Meddela 'Lösenordet är för långt.' 'Warning'; continue }
+        return $r.Losen
+    }
 }
 
 # ---- Installation ----
@@ -1384,130 +1900,323 @@ function Skapa-Genvag($fil, $argument, $ikon, $beskrivning) {
     $lnk.Save()
 }
 $GenvagAdmin = Join-Path ([Environment]::GetFolderPath('Desktop')) 'AppLimit.lnk'
+$GenvagStart = Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'AppLimit.lnk'
 $GenvagMinTid = Join-Path ([Environment]::GetFolderPath('CommonDesktopDirectory')) 'Min tid.lnk'
+$GenvagMinTidWebb = Join-Path ([Environment]::GetFolderPath('CommonDesktopDirectory')) 'Min tid (webbsida).lnk'
 
-# Schemalagd uppgift som kör det installerade skriptet som SYSTEM vid start
-function Registrera-Uppgift($namn, $argument) {
-    if (Get-ScheduledTask -TaskName $namn -ErrorAction SilentlyContinue) {
-        Stop-ScheduledTask -TaskName $namn -ErrorAction SilentlyContinue
+# Windows-tjänsten: ett litet C#-program som startar bevakningen och servern som SYSTEM
+# och startar om dem om de stannar. Byggs vid installationen med kompilatorn som finns i Windows.
+function Tjanst-Kallkod {
+@'
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.ServiceProcess;
+using System.Threading;
+
+public class AppLimitTjanst : ServiceBase
+{
+    static readonly string[] Lagen = { "-Tjanst", "-Server" };
+    readonly string ps = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
+    readonly string skript = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "AppLimit.ps1");
+    readonly ManualResetEvent stopp = new ManualResetEvent(false);
+    readonly Process[] proc = new Process[Lagen.Length];
+    readonly object las = new object();
+
+    public AppLimitTjanst()
+    {
+        ServiceName = "AppLimit";
+        CanStop = true;
+        CanShutdown = true;
     }
-    $act = New-ScheduledTaskAction -Execute $PsExe `
-           -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$InstSkript`" $argument"
-    $trg = New-ScheduledTaskTrigger -AtStartup
-    $prn = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
-    $set = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) `
-           -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) `
-           -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
-    Register-ScheduledTask -TaskName $namn -Action $act -Trigger $trg -Principal $prn -Settings $set -Force -ErrorAction Stop | Out-Null
-    Start-ScheduledTask -TaskName $namn
+
+    protected override void OnStart(string[] args)
+    {
+        stopp.Reset();
+        for (int i = 0; i < Lagen.Length; i++)
+        {
+            int n = i;
+            Thread t = new Thread(delegate() { Vakta(n); });
+            t.IsBackground = true;
+            t.Start();
+        }
+    }
+
+    void Vakta(int i)
+    {
+        while (!stopp.WaitOne(0))
+        {
+            int vanta = 30000;
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo(ps,
+                    "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + skript + "\" " + Lagen[i]);
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                DateTime start = DateTime.UtcNow;
+                Process p;
+                lock (las)
+                {
+                    if (stopp.WaitOne(0)) return;
+                    p = Process.Start(psi);
+                    proc[i] = p;
+                }
+                p.WaitForExit();
+                if ((DateTime.UtcNow - start).TotalSeconds > 60) vanta = 5000;
+            }
+            catch (Exception) { }
+            if (stopp.WaitOne(vanta)) return;
+        }
+    }
+
+    protected override void OnStop()
+    {
+        stopp.Set();
+        lock (las)
+        {
+            foreach (Process p in proc)
+            {
+                try { if (p != null && !p.HasExited) p.Kill(); } catch (Exception) { }
+            }
+        }
+    }
+
+    protected override void OnShutdown() { OnStop(); }
+
+    public static void Main() { ServiceBase.Run(new AppLimitTjanst()); }
+}
+'@
 }
 
-function Installera {
+function Ta-Bort-Gamla-Uppgifter {
+    # Version 1 använde schemalagda uppgifter i stället för en tjänst
+    foreach ($t in $Uppgift, $WebbUppgift) {
+        if (Get-ScheduledTask -TaskName $t -ErrorAction SilentlyContinue) {
+            Stop-ScheduledTask -TaskName $t -ErrorAction SilentlyContinue
+            Unregister-ScheduledTask -TaskName $t -Confirm:$false -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+function Installera-Allt {
+    $hadeWebb = [bool](Get-ScheduledTask -TaskName $WebbUppgift -ErrorAction SilentlyContinue)
+    $franV1   = [bool](Get-ScheduledTask -TaskName $Uppgift -ErrorAction SilentlyContinue)
+    $Script:LosenFranWebb = $false
+    Sakra-Mappar
+
+    # Adminlösenord. Har webbåtkomsten (version 1) redan ett lösenord blir det adminlösenordet.
+    if ($franV1 -and (Har-Losenord)) { $Script:LosenFranWebb = $true }
+    if (-not (Har-Losenord)) {
+        $l = Fraga-Nytt-Losenord ("Välj ett adminlösenord för AppLimit (minst 8 tecken). Det behövs för att ändra " +
+                                  "inställningarna och för webbåtkomsten. Använd inte ditt Windows-lösenord.")
+        if (-not $l) { throw 'Installationen avbröts. AppLimit behöver ett adminlösenord.' }
+        Satt-Losenord $l
+    }
+
+    # Stoppa det som körs
+    $svc = Get-Service -Name $TjanstNamn -ErrorAction SilentlyContinue
+    if ($svc -and $svc.Status -ne 'Stopped') {
+        Stop-Service -Name $TjanstNamn -Force -ErrorAction Stop
+        $svc.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30))
+    }
+    Ta-Bort-Gamla-Uppgifter
+    if ($hadeWebb) { $w = Till-Hash (Las-Json $WebbFil); $w.Pa = $true; Spara-Json ([pscustomobject]$w) $WebbFil }
+
+    # Filer
     New-Item -ItemType Directory -Path $InstMapp -Force | Out-Null
     if ($PSCommandPath -ne $InstSkript) { Copy-Item -LiteralPath $PSCommandPath -Destination $InstSkript -Force }
-    Sakra-Mappar
-    Remove-Item -LiteralPath (Join-Path $DataMapp 'AppLimit.ps1') -Force -ErrorAction SilentlyContinue   # gammal version
+    Remove-Item -LiteralPath (Join-Path $DataMapp 'AppLimit.ps1') -Force -ErrorAction SilentlyContinue   # mycket gammal version
 
-    Registrera-Uppgift $Uppgift '-Tjanst'
-    if (Get-ScheduledTask -TaskName $WebbUppgift -ErrorAction SilentlyContinue) { Registrera-Uppgift $WebbUppgift '-Webb' }
-
-    Skapa-Genvag $GenvagAdmin "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$InstSkript`"" `
-                 "$env:SystemRoot\System32\shell32.dll,47" 'AppLimit - inställningar'
-    Skapa-Genvag $GenvagMinTid "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$InstSkript`" -Visa" `
-                 "$env:SystemRoot\System32\shell32.dll,265" 'Se hur mycket tid du har kvar'
-}
-
-# ---- Webbåtkomst: på/av ----
-# 'var' = AppLimits certifikat är kopplat till porten, 'annan' = ett annat program använder den, 'ingen' = ledig
-function Sslbindning([int]$port) {
-    $ut = (& netsh.exe http show sslcert "ipport=0.0.0.0:$port" 2>&1) | Out-String
-    if ($ut -match [regex]::Escape($WebbAppId)) { return 'var' }
-    if ($ut -match '\b[0-9a-fA-F]{40}\b') { return 'annan' }
-    return 'ingen'
-}
-
-function Ta-Bort-Sslbindning([int]$port) {
-    if ($port -and (Sslbindning $port) -eq 'var') { & netsh.exe http delete sslcert "ipport=0.0.0.0:$port" *> $null }
-}
-
-function Webb-Status {
-    $t = Get-ScheduledTask -TaskName $WebbUppgift -ErrorAction SilentlyContinue
-    $w = Las-Json $WebbFil
-    $port = $StandardPort
-    if ($w -and $w.Port) { $port = [int]$w.Port }
-    [pscustomobject]@{
-        Pa          = [bool]$t
-        Kor         = [bool]($t -and $t.State -eq 'Running')
-        Tillstand   = $(if ($t) { [string]$t.State } else { '' })
-        Port        = $port
-        HarLosenord = [bool]($w -and $w.Hash)
+    # Bygg tjänsten
+    for ($i = 0; $i -lt 20 -and (Test-Path -LiteralPath $TjanstExe); $i++) {
+        try { Remove-Item -LiteralPath $TjanstExe -Force -ErrorAction Stop } catch { Start-Sleep -Milliseconds 500 }
     }
-}
+    if (Test-Path -LiteralPath $TjanstExe) { throw 'Kunde inte ersätta tjänstefilen. Starta om datorn och försök igen.' }
+    Add-Type -TypeDefinition (Tjanst-Kallkod) -ReferencedAssemblies 'System.ServiceProcess' `
+             -OutputAssembly $TjanstExe -OutputType ConsoleApplication -ErrorAction Stop
 
-function Webbadresser([int]$port) {
-    $ips = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
-             Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' } |
-             Select-Object -ExpandProperty IPAddress)
-    @("https://$($env:COMPUTERNAME.ToLower()):$port/") + @($ips | ForEach-Object { "https://$($_):$port/" })
-}
-
-function Aktivera-Webb([int]$port) {
-    if (-not (Test-Path -LiteralPath $InstSkript)) { throw "Installera AppLimit först (knappen 'Installera / uppdatera' överst)." }
-    $w = Till-Hash (Las-Json $WebbFil)
-    if (-not $w.Hash) { throw 'Sätt ett lösenord för webbåtkomsten först.' }
-    if ((Sslbindning $port) -eq 'annan') { throw "Port $port används redan av ett annat program. Välj en annan port." }
-    Sakra-Mappar
-
-    # Eget certifikat för HTTPS, så att lösenordet inte skickas okrypterat
-    $cert = $null
-    if ($w.Tumavtryck) { $cert = Get-Item -LiteralPath "Cert:\LocalMachine\My\$($w.Tumavtryck)" -ErrorAction SilentlyContinue }
-    if (-not $cert -or $cert.NotAfter -lt (Get-Date).AddDays(30)) {
-        if ($cert) { Remove-Item -LiteralPath $cert.PSPath -Force -ErrorAction SilentlyContinue }
-        $cert = New-SelfSignedCertificate -DnsName @($env:COMPUTERNAME.ToLower(), 'localhost') `
-                  -CertStoreLocation 'Cert:\LocalMachine\My' -FriendlyName 'AppLimit webbåtkomst' `
-                  -NotAfter (Get-Date).AddYears(5) -KeyAlgorithm RSA -KeyLength 2048 -KeyExportPolicy NonExportable
-        $w.Tumavtryck = $cert.Thumbprint
+    $beskrivning = 'Bevakar programtid och pauser och tar emot ändringar från inställningsfönstret och webbåtkomsten.'
+    if (-not $svc) {
+        New-Service -Name $TjanstNamn -BinaryPathName "`"$TjanstExe`"" -DisplayName 'AppLimit föräldrakontroll' `
+                    -Description $beskrivning -StartupType Automatic -ErrorAction Stop | Out-Null
+    } else {
+        Set-Service -Name $TjanstNamn -StartupType Automatic -Description $beskrivning -ErrorAction SilentlyContinue
     }
+    # Starta om tjänsten automatiskt om den skulle krascha
+    & sc.exe failure $TjanstNamn reset= 86400 actions= restart/5000/restart/10000/restart/60000 | Out-Null
+    Start-Service -Name $TjanstNamn -ErrorAction Stop
 
-    if ($w.Port -and [int]$w.Port -ne $port) { Ta-Bort-Sslbindning ([int]$w.Port) }
-    Ta-Bort-Sslbindning $port
-    $ut = (& netsh.exe http add sslcert "ipport=0.0.0.0:$port" "certhash=$($cert.Thumbprint)" "appid=$WebbAppId" 2>&1) | Out-String
-    if ($LASTEXITCODE -ne 0) { throw "Kunde inte koppla certifikatet till port $($port): $($ut.Trim())" }
+    # Genvägar. Inställningarna kräver inte längre administratör, så de finns även i Start-menyn för alla.
+    $argInst = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$InstSkript`""
+    Skapa-Genvag $GenvagAdmin $argInst "$env:SystemRoot\System32\shell32.dll,47" 'AppLimit - inställningar'
+    Skapa-Genvag $GenvagStart $argInst "$env:SystemRoot\System32\shell32.dll,47" 'AppLimit - inställningar'
+    Skapa-Genvag $GenvagMinTid "$argInst -Visa" "$env:SystemRoot\System32\shell32.dll,265" 'Se hur mycket tid du har kvar'
+    # Webbsidan öppnas i standardwebbläsaren. Bevakningen skriver den inom 10 sekunder.
+    $lnk = (New-Object -ComObject WScript.Shell).CreateShortcut($GenvagMinTidWebb)
+    $lnk.TargetPath  = $MinTidFil
+    $lnk.Description = 'Se hur mycket tid du har kvar (i webbläsaren)'
+    $lnk.Save()
 
-    # Brandvägg: bara datorer på samma nätverk, och bara när nätverket är Privat
-    Remove-NetFirewallRule -Name $WebbRegel -ErrorAction SilentlyContinue
-    New-NetFirewallRule -Name $WebbRegel -DisplayName 'AppLimit webbåtkomst' -Direction Inbound -Action Allow `
-        -Protocol TCP -LocalPort $port -RemoteAddress LocalSubnet -Profile Private, Domain -ErrorAction Stop | Out-Null
-
-    $w.Port = $port
-    Spara-Json ([pscustomobject]$w) $WebbFil
-    Registrera-Uppgift $WebbUppgift '-Webb'
-    Logga "Webbåtkomst påslagen på port $port"
+    Logga "AppLimit $Version installerat/uppdaterat"
 }
 
-function Avaktivera-Webb {
-    Stop-ScheduledTask -TaskName $WebbUppgift -ErrorAction SilentlyContinue
-    Unregister-ScheduledTask -TaskName $WebbUppgift -Confirm:$false -ErrorAction SilentlyContinue
-    Remove-NetFirewallRule -Name $WebbRegel -ErrorAction SilentlyContinue
-    $w = Las-Json $WebbFil
-    if ($w -and $w.Port) { Ta-Bort-Sslbindning ([int]$w.Port) }
-    Logga 'Webbåtkomst avstängd'
-}
-
-function Avinstallera {
-    Avaktivera-Webb
+function Avinstallera-Allt {
+    try { Avaktivera-Webb } catch { }
     $w = Las-Json $WebbFil
     if ($w -and $w.Tumavtryck) { Remove-Item -LiteralPath "Cert:\LocalMachine\My\$($w.Tumavtryck)" -Force -ErrorAction SilentlyContinue }
-    Stop-ScheduledTask -TaskName $Uppgift -ErrorAction SilentlyContinue
-    Unregister-ScheduledTask -TaskName $Uppgift -Confirm:$false -ErrorAction SilentlyContinue
+    $svc = Get-Service -Name $TjanstNamn -ErrorAction SilentlyContinue
+    if ($svc) {
+        if ($svc.Status -ne 'Stopped') {
+            Stop-Service -Name $TjanstNamn -Force -ErrorAction SilentlyContinue
+            try { $svc.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30)) } catch { }
+        }
+        & sc.exe delete $TjanstNamn | Out-Null
+    }
+    Ta-Bort-Gamla-Uppgifter
     Set-Location $env:SystemRoot
+    Start-Sleep -Seconds 1
     foreach ($p in $DataMapp, $StatusMapp, $InstMapp) { Remove-Item -LiteralPath $p -Recurse -Force -ErrorAction SilentlyContinue }
-    foreach ($p in $GenvagAdmin, $GenvagMinTid) { Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue }
+    foreach ($p in $GenvagAdmin, $GenvagStart, $GenvagMinTid, $GenvagMinTidWebb) { Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue }
 }
+
+# ---- Lägen som kräver Windows-administratör ----
+if ($Installera -or $Avinstallera -or $NyttLosenord) {
+    if (-not (Ar-Windows-Admin)) {
+        $lage = $(if ($Installera) { '-Installera' } elseif ($Avinstallera) { '-Avinstallera' } else { '-NyttLosenord' })
+        [void](Kor-Som-Admin $lage)
+        exit
+    }
+    if ($Installera) {
+        try {
+            Installera-Allt
+            $txt = ("Klart! AppLimit körs nu som Windows-tjänsten 'AppLimit föräldrakontroll' och startar automatiskt med datorn.`r`n`r`n" +
+                    "Öppna inställningarna med genvägen 'AppLimit' (skrivbordet eller Start-menyn) och logga in med adminlösenordet. " +
+                    "Det fungerar från alla konton, även ett standardkonto.`r`n`r`n" +
+                    "'Min tid' och 'Min tid (webbsida)' finns på allas skrivbord.")
+            if ($Script:LosenFranWebb) { $txt += "`r`n`r`nOBS: Lösenordet du tidigare valde för webbåtkomsten är nu adminlösenordet." }
+            Meddela $txt
+        } catch { Meddela "Installationen misslyckades: $($_.Exception.Message)" 'Error'; exit 1 }
+        exit
+    }
+    if ($Avinstallera) {
+        if (-not (Fraga "Ta bort AppLimit-tjänsten, webbåtkomsten, alla programgränser och genvägarna?`r`n`r`nInloggningstider och kontotyp ändras inte.")) { exit 1 }
+        try { Avinstallera-Allt; Meddela 'AppLimit är avinstallerat.' }
+        catch { Meddela "Det gick inte: $($_.Exception.Message)" 'Error'; exit 1 }
+        exit
+    }
+    if ($NyttLosenord) {
+        $l = Fraga-Nytt-Losenord 'Välj ett nytt adminlösenord för AppLimit (minst 8 tecken).'
+        if (-not $l) { exit 1 }
+        try {
+            Satt-Losenord $l
+            # Starta om tjänsten så att alla som är inloggade med det gamla lösenordet loggas ut
+            if (Get-Service -Name $TjanstNamn -ErrorAction SilentlyContinue) { Restart-Service -Name $TjanstNamn -Force -ErrorAction SilentlyContinue }
+            Meddela 'Det nya adminlösenordet är sparat.'
+        } catch { Meddela $_.Exception.Message 'Error'; exit 1 }
+        exit
+    }
+}
+
+# ---- Klient mot tjänsten (inget administratörskonto behövs) ----
+$Script:Kakor = New-Object Net.CookieContainer
+
+function Api([string]$metod, [string]$vag, $data = $null, [int]$timeout = 60000) {
+    $req = [Net.HttpWebRequest]::Create($LokalUrl.TrimEnd('/') + $vag)
+    $req.Method = $metod
+    $req.Proxy = $null
+    $req.CookieContainer = $Script:Kakor
+    $req.Timeout = $timeout
+    $req.ServicePoint.Expect100Continue = $false
+    $req.Headers.Add('X-AppLimit', '1')
+    $resp = $null
+    try {
+        if ($metod -eq 'POST') {
+            $json = $(if ($null -ne $data) { ConvertTo-Json -InputObject $data -Depth 6 -Compress } else { '{}' })
+            $b = [Text.Encoding]::UTF8.GetBytes($json)
+            $req.ContentType = 'application/json; charset=utf-8'
+            $req.ContentLength = $b.Length
+            $s = $req.GetRequestStream()
+            try { $s.Write($b, 0, $b.Length) } finally { $s.Dispose() }
+        }
+        $resp = $req.GetResponse()
+    } catch {
+        $we = $_.Exception
+        while ($we -and -not ($we -is [Net.WebException])) { $we = $we.InnerException }
+        if ($we -and $we.Response) { $resp = $we.Response }
+        else { throw 'Får ingen kontakt med AppLimit-tjänsten. Kontrollera att AppLimit är installerat och att tjänsten körs.' }
+    }
+    $text = ''
+    try {
+        $kod = [int]$resp.StatusCode
+        $sr = New-Object IO.StreamReader($resp.GetResponseStream(), [Text.Encoding]::UTF8)
+        try { $text = $sr.ReadToEnd() } finally { $sr.Dispose() }
+    } finally { $resp.Close() }
+    $obj = $null
+    if ($text) { try { $obj = ConvertFrom-Json $text } catch { } }
+    if ($kod -ge 400) {
+        $e = New-Object Exception ($(if ($obj -and $obj.fel) { [string]$obj.fel } else { "AppLimit-tjänsten svarade med fel $kod." }))
+        $e.Data['Kod'] = $kod
+        throw $e
+    }
+    return $obj
+}
+
+function Vanta-Pa-Tjanst([int]$sekunder = 20) {
+    $slut = (Get-Date).AddSeconds($sekunder)
+    while ((Get-Date) -lt $slut) {
+        try { return (Api GET '/api/ping' $null 3000) } catch { Start-Sleep -Milliseconds 500 }
+    }
+    return $null
+}
+
+function Logga-In {
+    while ($true) {
+        $r = Losenord-Dialog 'AppLimit - logga in' "Skriv adminlösenordet för AppLimit på $env:COMPUTERNAME." -Glomt
+        if (-not $r) { return $false }
+        if ($r.Glomt) {
+            if (Fraga ("För att välja ett nytt adminlösenord behövs ett Windows-administratörskonto.`r`n`r`nFortsätta?")) {
+                [void](Kor-Som-Admin '-NyttLosenord')
+                [void](Vanta-Pa-Tjanst 20)
+            }
+            continue
+        }
+        try { $null = Api POST '/api/login' @{ losenord = $r.Losen }; return $true }
+        catch { Meddela $_.Exception.Message 'Warning' }
+    }
+}
+
+# Som Api, men ber om lösenordet igen om inloggningen har gått ut
+function Anropa([string]$metod, [string]$vag, $data = $null) {
+    try { return (Api $metod $vag $data) }
+    catch {
+        if ($_.Exception.Data['Kod'] -ne 401) { throw }
+        if (-not (Logga-In)) { throw 'Du är inte inloggad.' }
+        return (Api $metod $vag $data)
+    }
+}
+
+# ---- Start: är tjänsten igång? ----
+$ping = $null
+try { $ping = Api GET '/api/ping' $null 3000 } catch { }
+if (-not $ping) {
+    $svc = Get-Service -Name $TjanstNamn -ErrorAction SilentlyContinue
+    if ($svc) { $ping = Vanta-Pa-Tjanst 15 }      # den kanske håller på att starta
+    if (-not $ping) {
+        $txt = $(if ($svc) { "AppLimit-tjänsten är installerad men svarar inte.`r`n`r`nVill du installera om den? Det kräver ett Windows-administratörskonto." }
+                 else { "AppLimit är inte installerat på den här datorn (eller så används en äldre version).`r`n`r`n" +
+                        "Vill du installera nu? Det kräver ett Windows-administratörskonto en gång. Sedan räcker adminlösenordet." })
+        if (-not (Fraga $txt)) { exit }
+        if (-not (Kor-Som-Admin '-Installera')) { exit }
+        $ping = Vanta-Pa-Tjanst 30
+        if (-not $ping) { exit }     # installationen avbröts eller misslyckades (den har redan visat varför)
+    }
+}
+$Script:TjanstVersion = [string]$ping.Version
+if (-not (Logga-In)) { exit }
 
 # ---- Fönster ----
 $form = New-Object Windows.Forms.Form
-$form.Text = 'AppLimit - föräldrakontroll'
+$form.Text = "AppLimit - föräldrakontroll ($env:COMPUTERNAME)"
 $form.ClientSize = New-Object Drawing.Size(760, 590)
 $form.StartPosition = 'CenterScreen'
 $form.FormBorderStyle = 'FixedSingle'
@@ -1519,7 +2228,7 @@ $cmbKonto  = Ny ComboBox 165  10 180  24
 $cmbKonto.DropDownStyle = 'DropDownList'
 $lblTyp    = Ny Label    360  14 220  20 'Kontotyp:'
 $btnTyp    = Ny Button   600   9 150  27 'Gör till standardkonto'
-$lblTjanst = Ny Label     12  50 390  20 'Programbevakning:'
+$lblTjanst = Ny Label     12  50 390  30 'AppLimit-tjänsten:'
 $btnInst   = Ny Button   410  45 165  27 'Installera / uppdatera'
 $btnAvinst = Ny Button   585  45 165  27 'Avinstallera'
 $form.Controls.AddRange(@($lblKonto, $cmbKonto, $lblTyp, $btnTyp, $lblTjanst, $btnInst, $btnAvinst))
@@ -1529,7 +2238,7 @@ $form.Controls.Add($tabs)
 $tab1 = New-Object Windows.Forms.TabPage 'Inloggningstider'
 $tab2 = New-Object Windows.Forms.TabPage 'Programgränser och pauser'
 $tab3 = New-Object Windows.Forms.TabPage 'Status idag'
-$tab4 = New-Object Windows.Forms.TabPage 'Webbåtkomst'
+$tab4 = New-Object Windows.Forms.TabPage 'Lösenord och webbåtkomst'
 $tabs.TabPages.AddRange(@($tab1, $tab2, $tab3, $tab4))
 
 # --- Flik 1: Inloggningstider ---
@@ -1551,7 +2260,7 @@ $lblNot1  = Ny Label    10 320 710 80 ("Den som redan är inloggad när tiden g�
 $tab1.Controls.AddRange(@($lbl1, $txtTider, $lbl2, $numFran, $lbl3, $numTill, $btnSparaTider, $btnAllaTider, $lblNot1))
 
 # --- Flik 2: Programgränser och pauser ---
-$grid = Ny DataGridView 10 10 710 290
+$grid = Ny DataGridView 10 10 710 255
 $grid.AllowUserToAddRows = $true
 $grid.RowHeadersWidth = 25
 $grid.BackgroundColor = [Drawing.SystemColors]::Window
@@ -1560,26 +2269,38 @@ $colAktiv.Name = 'Aktiv'; $colAktiv.HeaderText = 'På'; $colAktiv.Width = 35
 $grid.Columns.Add($colAktiv) | Out-Null
 $grid.Columns.Add('Namn', 'Namn') | Out-Null
 $grid.Columns.Add('Processer', 'Processnamn (utan .exe)') | Out-Null
-$grid.Columns.Add('Minuter', 'Min/dag') | Out-Null
+$grid.Columns.Add('Minuter', 'Egen gräns (min/dag)') | Out-Null
 $grid.Columns.Add('PausEfter', 'Paus efter (min)') | Out-Null
 $grid.Columns.Add('PausLangd', 'Pausens längd (min)') | Out-Null
 $grid.Columns['Namn'].Width = 110
 $grid.Columns['Processer'].AutoSizeMode = 'Fill'
-$grid.Columns['Minuter'].Width = 65
+$grid.Columns['Minuter'].Width = 125
 $grid.Columns['PausEfter'].Width = 95
 $grid.Columns['PausLangd'].Width = 115
 
-$btnValj   = Ny Button  10 310 240 30 'Lägg till från körande program...'
-$btnTaBort = Ny Button 260 310 130 30 'Ta bort markerad'
-$lbl4      = Ny Label   10 357 230  20 'Varna så här många minuter innan:'
-$numVarna  = Ny NumericUpDown 245 354 55 24
+$btnValj   = Ny Button  10 273 240 30 'Lägg till från körande program...'
+$btnTaBort = Ny Button 260 273 130 30 'Ta bort markerad'
+# Total tid för alla program tillsammans
+$lblTotal  = Ny Label   10 318 270  20 'Total tid per dag, alla program tillsammans:'
+$lblTotal.Font = New-Object Drawing.Font('Segoe UI', 9, [Drawing.FontStyle]::Bold)
+$numTimmar = Ny NumericUpDown 285 315 50 24
+$numTimmar.Minimum = 0; $numTimmar.Maximum = 24
+$lblTim    = Ny Label  338 318  28  20 'tim'
+$numMin    = Ny NumericUpDown 370 315 50 24
+$numMin.Minimum = 0; $numMin.Maximum = 59; $numMin.Increment = 5
+$lblMin    = Ny Label  423 318  30  20 'min'
+$lblTotInfo = Ny Label 458 318 262  20 '(0 tim 0 min = ingen totalgräns)'
+$lblTotInfo.ForeColor = [Drawing.Color]::Gray
+$lbl4      = Ny Label   10 355 230  20 'Varna så här många minuter innan:'
+$numVarna  = Ny NumericUpDown 245 352 55 24
 $numVarna.Minimum = 0; $numVarna.Maximum = 60; $numVarna.Value = 5
-$btnSparaGr = Ny Button 10 392 230 32 'Spara programgränser'
-$lblNot2   = Ny Label  250 345 470 110 ("Exempel: Paus efter 60 och Pausens längd 15 = efter en timmes spelande stängs " +
-             "programmet och går inte att starta på 15 minuter. 0 = ingen paus. Stänger han själv av programmet " +
-             "minst lika länge som pausen räknas det som paus.`r`n`r`n" +
-             "Processnamn: Aktivitetshanteraren > Information. Flera processer på samma rad (kommaseparerade) delar på tiden.")
-$tab2.Controls.AddRange(@($grid, $btnValj, $btnTaBort, $lbl4, $numVarna, $btnSparaGr, $lblNot2))
+$btnSparaGr = Ny Button 10 390 230 32 'Spara programgränser'
+$lblNot2   = Ny Label  320 352 400 110 ("Lämna 'Egen gräns' tom så räknas programmet bara mot den totala tiden. " +
+             "Fyller du i både och gäller den som tar slut först.`r`n`r`n" +
+             "Paus efter 60 och Pausens längd 15 = efter en timmes spelande stängs programmet i 15 minuter. 0 = ingen paus.`r`n" +
+             "Processnamn: Aktivitetshanteraren > Information.")
+$tab2.Controls.AddRange(@($grid, $btnValj, $btnTaBort, $lblTotal, $numTimmar, $lblTim, $numMin, $lblMin, $lblTotInfo,
+                          $lbl4, $numVarna, $btnSparaGr, $lblNot2))
 
 # --- Flik 3: Status idag ---
 $gridS = Ny DataGridView 10 10 710 290
@@ -1599,51 +2320,76 @@ $btnNoll  = Ny Button 230 310 150 30 'Nollställ markerad'
 $btnPaus  = Ny Button 390 310 120 30 'Avbryt paus'
 $btnLogg  = Ny Button 520 310 120 30 'Visa logg'
 $lblNot3  = Ny Label   10 355 710 40 ("Listan uppdateras var 5:e sekund. Extra tid gäller bara idag. " +
-            "Genvägen 'Min tid' på allas skrivbord visar återstående tid utan att kräva administratör.")
+            "Genvägen 'Min tid' på allas skrivbord visar återstående tid utan lösenord.")
 $tab3.Controls.AddRange(@($gridS, $btn15, $btn30, $btnNoll, $btnPaus, $btnLogg, $lblNot3))
 
-# --- Flik 4: Webbåtkomst ---
-$lblWebb   = Ny Label    10  12 710  22 'Webbåtkomst:'
-$lblWebb.Font = New-Object Drawing.Font('Segoe UI', 10, [Drawing.FontStyle]::Bold)
-$lblWInfo  = Ny Label    10  38 710  36 ("Med webbåtkomst kan du ändra inställningarna från en annan dator eller mobil på samma nätverk, " +
-             "via webbläsaren. Sidan skyddas med ett eget lösenord som du väljer här.")
-$lblL1     = Ny Label    10  88 130  20 'Nytt lösenord:'
-$txtL1     = Ny TextBox 145  85 200  24
+# --- Flik 4: Lösenord och webbåtkomst ---
+$lblLRubrik = Ny Label   10  10 710  22 'Adminlösenord'
+$lblLRubrik.Font = New-Object Drawing.Font('Segoe UI', 10, [Drawing.FontStyle]::Bold)
+$lblLInfo  = Ny Label    10  34 710  20 'Lösenordet behövs för att öppna inställningarna och för webbåtkomsten. Det är inte ditt Windows-lösenord.'
+$lblL0     = Ny Label    10  63 140  20 'Nuvarande lösenord:'
+$txtL0     = Ny TextBox 155  60 200  24
+$txtL0.UseSystemPasswordChar = $true
+$lblL1     = Ny Label    10  93 140  20 'Nytt lösenord:'
+$txtL1     = Ny TextBox 155  90 200  24
 $txtL1.UseSystemPasswordChar = $true
-$lblL2     = Ny Label    10 118 130  20 'Upprepa lösenordet:'
-$txtL2     = Ny TextBox 145 115 200  24
+$lblL2     = Ny Label    10 123 140  20 'Upprepa nytt lösenord:'
+$txtL2     = Ny TextBox 155 120 200  24
 $txtL2.UseSystemPasswordChar = $true
-$btnLosen  = Ny Button  355 113 150  28 'Spara lösenord'
-$lblLStatus = Ny Label  515 118 205  20 ''
-$lblPort   = Ny Label    10 163 130  20 'Port:'
-$numPort   = Ny NumericUpDown 145 160 80 24
+$btnLosen  = Ny Button  365 118 150  28 'Byt lösenord'
+
+$lblWebb   = Ny Label    10 165 710  22 'Webbåtkomst:'
+$lblWebb.Font = New-Object Drawing.Font('Segoe UI', 10, [Drawing.FontStyle]::Bold)
+$lblWInfo  = Ny Label    10 189 710  20 'Ändra inställningarna från en annan dator eller mobil på samma nätverk, via webbläsaren och med samma lösenord.'
+$lblPort   = Ny Label    10 218 130  20 'Port:'
+$numPort   = Ny NumericUpDown 155 215 80 24
 $numPort.Minimum = 1024; $numPort.Maximum = 65535; $numPort.Value = $StandardPort
-$btnWebbPa = Ny Button   10 198 230  32 'Slå på webbåtkomst'
-$btnWebbAv = Ny Button  250 198 230  32 'Stäng av webbåtkomst'
-$lblAdr    = Ny Label    10 245 710  20 'Öppna någon av de här adresserna i webbläsaren på den andra datorn eller mobilen:'
-$txtAdr    = Ny TextBox  10 267 710  64
+$btnWebbPa = Ny Button   10 248 230  30 'Slå på webbåtkomst'
+$btnWebbAv = Ny Button  250 248 230  30 'Stäng av webbåtkomst'
+$lblAdr    = Ny Label    10 288 710  20 'Öppna någon av de här adresserna i webbläsaren på den andra datorn eller mobilen:'
+$txtAdr    = Ny TextBox  10 310 710  56
 $txtAdr.Multiline = $true; $txtAdr.ReadOnly = $true; $txtAdr.ScrollBars = 'Vertical'
 $txtAdr.Font = New-Object Drawing.Font('Consolas', 10)
-$lblPublik = Ny Label    10 338 710  36 ''
+$lblPublik = Ny Label    10 370 710  34 ''
 $lblPublik.ForeColor = [Drawing.Color]::DarkRed
-$lblNot4   = Ny Label    10 378 710  80 ("Första gången varnar webbläsaren för att anslutningen inte är privat. Det är väntat: AppLimit " +
-             "skapar ett eget certifikat. Välj 'Avancerat' och fortsätt till sidan.`r`n`r`n" +
-             "Bara datorer på samma nätverk kommer åt sidan, och bara när nätverket är inställt som Privat i Windows. " +
-             "Fem felaktiga lösenord i rad spärrar inloggningen en stund.")
-$tab4.Controls.AddRange(@($lblWebb, $lblWInfo, $lblL1, $txtL1, $lblL2, $txtL2, $btnLosen, $lblLStatus,
-                          $lblPort, $numPort, $btnWebbPa, $btnWebbAv, $lblAdr, $txtAdr, $lblPublik, $lblNot4))
+$lblNot4   = Ny Label    10 405 710  58 ("Första gången varnar webbläsaren för att anslutningen inte är privat. Det är väntat: AppLimit " +
+             "skapar ett eget certifikat. Välj 'Avancerat' och fortsätt till sidan. Bara datorer på samma nätverk kommer åt sidan, " +
+             "och bara när nätverket är inställt som Privat i Windows. Fem felaktiga lösenord i rad spärrar inloggningen en stund.")
+$tab4.Controls.AddRange(@($lblLRubrik, $lblLInfo, $lblL0, $txtL0, $lblL1, $txtL1, $lblL2, $txtL2, $btnLosen,
+                          $lblWebb, $lblWInfo, $lblPort, $numPort, $btnWebbPa, $btnWebbAv, $lblAdr, $txtAdr, $lblPublik, $lblNot4))
 
 # ---- Uppdateringsfunktioner ----
+$Farger = @{ ok = [Drawing.Color]::DarkGreen; varning = [Drawing.Color]::DarkOrange; fel = [Drawing.Color]::DarkRed }
+$Script:Data = $null
+$Script:SenasteTjanst = $null
+$Script:Fyller = $false
+
 function Valt-Konto { [string]$cmbKonto.SelectedItem }
 
-$Farger = @{ ok = [Drawing.Color]::DarkGreen; varning = [Drawing.Color]::DarkOrange; fel = [Drawing.Color]::DarkRed }
+# Hämtar allt för det valda kontot från tjänsten
+function Ladda-Data {
+    $u = Valt-Konto
+    $vag = '/api/data'
+    if ($u) { $vag += '?konto=' + [uri]::EscapeDataString($u) }
+    $Script:Data = Anropa GET $vag
+    if ($Script:Data.Version) { $Script:TjanstVersion = [string]$Script:Data.Version }
+}
+
+function Fyll-Konton {
+    $Script:Fyller = $true
+    try {
+        $cmbKonto.Items.Clear()
+        foreach ($n in @($Script:Data.Konton)) { if ($n) { [void]$cmbKonto.Items.Add([string]$n) } }
+        if ($Script:Data.Konto) { $cmbKonto.SelectedItem = [string]$Script:Data.Konto }
+    } finally { $Script:Fyller = $false }
+}
 
 function Uppdatera-Konto {
-    $u = Valt-Konto
-    if (-not $u) { return }
-    $txtTider.Text = Hamta-Inloggningstider $u
+    $d = $Script:Data
+    if (-not $d) { return }
+    $txtTider.Text = [string]$d.Inloggningstider
     $txtTider.SelectionLength = 0
-    if (Ar-Admin $u) {
+    if ($d.Admin) {
         $lblTyp.Text = 'Kontotyp: Administratör'; $lblTyp.ForeColor = [Drawing.Color]::DarkRed
         $btnTyp.Text = 'Gör till standardkonto'
     } else {
@@ -1652,120 +2398,171 @@ function Uppdatera-Konto {
     }
 }
 
-function Uppdatera-Tjanst {
-    $s = Tjanst-Status
-    $lblTjanst.Text = "Programbevakning: $($s.Text)"
-    $lblTjanst.ForeColor = $Farger[$s.Niva]
+function Visa-Tjanst($t) {
+    if (-not $t) { return }
+    $Script:SenasteTjanst = $t
+    $txt = "AppLimit-tjänsten: $($t.Text)"
+    $farg = $Farger[[string]$t.Niva]
+    if ($Script:TjanstVersion -and $Script:TjanstVersion -ne $Version) {
+        $txt += "`r`nInstallerad version $($Script:TjanstVersion), den här filen är $Version - tryck Installera / uppdatera"
+        $farg = $Farger.varning
+    }
+    $lblTjanst.Text = $txt
+    $lblTjanst.ForeColor = $farg
 }
 
-function Uppdatera-Webb([switch]$Allt) {
-    $s = Webb-Status
-    if (-not $s.Pa)  { $lblWebb.Text = 'Webbåtkomst: avstängd'; $lblWebb.ForeColor = [Drawing.Color]::Gray }
-    elseif ($s.Kor)  { $lblWebb.Text = "Webbåtkomst: på (port $($s.Port))"; $lblWebb.ForeColor = [Drawing.Color]::DarkGreen }
-    else             { $lblWebb.Text = "Webbåtkomst: påslagen men körs inte ($($s.Tillstand))"; $lblWebb.ForeColor = [Drawing.Color]::DarkOrange }
-    $btnWebbAv.Enabled = $s.Pa
-    $btnWebbPa.Text = $(if ($s.Pa) { 'Starta om / byt port' } else { 'Slå på webbåtkomst' })
-    if (-not $Allt) { return }
-    $lblLStatus.Text = $(if ($s.HarLosenord) { 'Ett lösenord är sparat.' } else { 'Inget lösenord ännu.' })
-    $numPort.Value = [math]::Min(65535, [math]::Max(1024, $s.Port))
-    $txtAdr.Text = $(if ($s.Pa) { (Webbadresser $s.Port) -join "`r`n" } else { '(slå på webbåtkomst först)' })
-    $publik = @(Get-NetConnectionProfile -ErrorAction SilentlyContinue | Where-Object { $_.NetworkCategory -eq 'Public' })
-    $lblPublik.Text = $(if ($publik.Count) {
-        "OBS: Nätverket '$($publik[0].Name)' är inställt som Offentligt, så andra datorer kommer inte åt sidan. " +
-        "Ändra till Privat under Inställningar > Nätverk och Internet om det är ditt hemnätverk."
-    } else { '' })
-}
+$TotalRad = 'Alla program (totalt)'
 
-function Uppdatera-Status {
+function Visa-Status($rader, $total) {
     $markerad = $null
     if ($gridS.SelectedRows.Count) { $markerad = [string]$gridS.SelectedRows[0].Cells[0].Value }
     $gridS.Rows.Clear()
-    foreach ($p in @(Status-Rader)) {
+    if ($total) {
+        $i = $gridS.Rows.Add($TotalRad, $total.AnvantMin, $total.GransMin, $total.KvarMin, '')
+        $gridS.Rows[$i].DefaultCellStyle.Font = New-Object Drawing.Font('Segoe UI', 9, [Drawing.FontStyle]::Bold)
+        if ($total.KvarMin -le 0) { $gridS.Rows[$i].DefaultCellStyle.ForeColor = [Drawing.Color]::DarkRed }
+    }
+    foreach ($p in @($rader)) {
         if (-not $p) { continue }
-        $i = $gridS.Rows.Add($p.Namn, $p.AnvantMin, $p.GransMin, $p.KvarMin, $p.Paus)
+        $egen = ($p.EgenGrans -ne $false)
+        $gransText = $(if ($egen) { $p.GransMin } elseif ($total) { 'totalen' } else { '-' })
+        $kvarText  = $(if ($egen -or $total) { $p.KvarMin } else { '-' })
+        $i = $gridS.Rows.Add($p.Namn, $p.AnvantMin, $gransText, $kvarText, $p.Paus)
         if (-not $p.Aktiv) { $gridS.Rows[$i].DefaultCellStyle.ForeColor = [Drawing.Color]::Gray }
     }
     $gridS.ClearSelection()
     foreach ($r in $gridS.Rows) { if ([string]$r.Cells[0].Value -eq $markerad) { $r.Selected = $true } }
 }
 
+function Uppdatera-Status {
+    $s = Anropa GET '/api/status'
+    Visa-Status $s.Status $s.Total
+    Visa-Tjanst $s.Tjanst
+}
+
+function Uppdatera-Webb([switch]$Allt) {
+    $s = Anropa GET '/api/webb'
+    if (-not $s.Pa)  { $lblWebb.Text = 'Webbåtkomst: avstängd'; $lblWebb.ForeColor = [Drawing.Color]::Gray }
+    elseif ($s.Kor)  { $lblWebb.Text = "Webbåtkomst: på (port $($s.Port))"; $lblWebb.ForeColor = [Drawing.Color]::DarkGreen }
+    else             { $lblWebb.Text = "Webbåtkomst: påslagen men körs inte - $($s.Fel)"; $lblWebb.ForeColor = [Drawing.Color]::DarkOrange }
+    $btnWebbAv.Enabled = [bool]$s.Pa
+    $btnWebbPa.Text = $(if ($s.Pa) { 'Starta om / byt port' } else { 'Slå på webbåtkomst' })
+    if (-not $Allt) { return }
+    $numPort.Value = [math]::Min(65535, [math]::Max(1024, [int]$s.Port))
+    $txtAdr.Text = $(if ($s.Pa) { @($s.Adresser) -join "`r`n" } else { '(slå på webbåtkomst först)' })
+    $lblPublik.Text = $(if ($s.Publik) {
+        "OBS: Nätverket '$($s.Publik)' är inställt som Offentligt, så andra datorer kommer inte åt sidan. " +
+        "Ändra till Privat under Inställningar > Nätverk och Internet om det är ditt hemnätverk."
+    } else { '' })
+}
+
 function Ladda-Granser {
     $grid.Rows.Clear()
-    $k = Las-Json $KonfigFil
-    if (-not $k) { return }
-    if ($null -ne $k.VarnaMinuter) { $numVarna.Value = [math]::Min(60, [math]::Max(0, [int]$k.VarnaMinuter)) }
-    foreach ($g in @($k.Granser)) {
+    $d = $Script:Data
+    if (-not $d) { return }
+    if ($null -ne $d.VarnaMinuter) { $numVarna.Value = [math]::Min(60, [math]::Max(0, [int]$d.VarnaMinuter)) }
+    $tot = [math]::Min(1440, [math]::Max(0, [int]$d.TotalMinuter))
+    $numTimmar.Value = [math]::Floor($tot / 60); $numMin.Value = $tot % 60
+    foreach ($g in @($d.Granser)) {
         if ($g) {
-            $grid.Rows.Add([bool]$g.Aktiv, $g.Namn, (@($g.Processer) -join ', '), $g.Minuter,
+            $min = $(if ([int]$g.Minuter -ge $IngenGrans) { '' } else { [string][int]$g.Minuter })   # tomt = bara totaltiden
+            $grid.Rows.Add([bool]$g.Aktiv, [string]$g.Namn, [string]$g.Processer, $min,
                            [int]$g.PausEfter, [int]$g.PausLangd) | Out-Null
         }
     }
 }
 
+function Visa-Logg($rader) {
+    $f2 = New-Object Windows.Forms.Form
+    $f2.Text = 'AppLimit - logg (senaste först)'
+    $f2.ClientSize = New-Object Drawing.Size(800, 500)
+    $f2.StartPosition = 'CenterParent'
+    $t = New-Object Windows.Forms.TextBox
+    $t.Multiline = $true; $t.ReadOnly = $true; $t.ScrollBars = 'Both'; $t.WordWrap = $false
+    $t.Dock = 'Fill'
+    $t.Font = New-Object Drawing.Font('Consolas', 9)
+    $t.Text = $(if (@($rader).Count) { @($rader) -join "`r`n" } else { 'Loggen är tom än så länge.' })
+    $t.SelectionLength = 0
+    $f2.Controls.Add($t)
+    try { [void]$f2.ShowDialog($form) } finally { $f2.Dispose() }
+}
+
+# Kör en knapptryckning: timern pausas (så att den inte frågar efter lösenord samtidigt) och fel visas
+function Atgard([scriptblock]$sb) {
+    $timer.Stop()
+    try { & $sb }
+    catch { Meddela "Det gick inte: $($_.Exception.Message)" 'Error' }
+    finally { $timer.Start() }
+}
+
+function Total-Valt { [int]$numTimmar.Value * 60 + [int]$numMin.Value }
+
 function Markerat-Program {
     if ($gridS.SelectedRows.Count -eq 0) { Meddela 'Markera ett program i listan först.'; return $null }
-    return [string]$gridS.SelectedRows[0].Cells[0].Value
+    $n = [string]$gridS.SelectedRows[0].Cells[0].Value
+    if ($n -eq $TotalRad) { return '*' }      # den totala tiden
+    return $n
 }
 
 function Andra-Markerat($atgard, $minuter = 0) {
-    $namn = Markerat-Program; if (-not $namn) { return }
-    try { Andra-Forbrukning $namn $atgard $minuter } catch { Meddela "Det gick inte: $($_.Exception.Message)" 'Error' }
-    Uppdatera-Status
+    Atgard {
+        $namn = Markerat-Program; if (-not $namn) { return }
+        $null = Anropa POST '/api/forbrukning' @{ namn = $namn; atgard = $atgard; minuter = $minuter }
+        Uppdatera-Status
+    }
 }
 
 # ---- Händelser ----
-$cmbKonto.Add_SelectedIndexChanged({ Uppdatera-Konto })
+$cmbKonto.Add_SelectedIndexChanged({
+    if ($Script:Fyller) { return }
+    Atgard { Ladda-Data; Uppdatera-Konto }
+})
 
 $btnTyp.Add_Click({
-    $u = Valt-Konto; if (-not $u) { return }
-    try {
-        if (Ar-Admin $u) {
-            if (-not (Finns-Annan-Admin $u)) {
-                Meddela "Det finns inget annat aktivt administratörskonto på datorn.`r`nSkapa ett först, annars kan ingen ändra inställningarna efteråt." 'Warning'
-                return
-            }
+    Atgard {
+        $u = Valt-Konto; if (-not $u) { return }
+        $arAdm = [bool]$Script:Data.Admin
+        if ($arAdm) {
             $extra = if ($u -eq $env:USERNAME) { "`r`n`r`nOBS: Det är kontot du är inloggad på nu." } else { '' }
             if (-not (Fraga "Göra $u till standardkonto?`r`nÄndringen gäller från nästa inloggning.$extra")) { return }
-            Gor-Till-Standard $u
         } else {
             if (-not (Fraga "Göra $u till administratör?`r`nDå kan $u ta bort alla begränsningar själv.")) { return }
-            Gor-Till-Admin $u
         }
-    } catch { Meddela "Det gick inte: $($_.Exception.Message)" 'Error' }
-    Uppdatera-Konto
+        $null = Anropa POST '/api/kontotyp' @{ konto = $u; admin = (-not $arAdm) }
+        Ladda-Data; Uppdatera-Konto
+    }
 })
 
 $btnSparaTider.Add_Click({
-    $u = Valt-Konto; if (-not $u) { return }
-    $f = [int]$numFran.Value; $t = [int]$numTill.Value
-    if ($t -le $f) { Meddela 'Sluttiden måste vara senare än starttiden.' 'Warning'; return }
-    try {
-        Satt-Inloggningstider $u $f $t
-        Logga ("Inloggningstider för {0}: {1:00}-{2:00}" -f $u, $f, $t)
-    } catch { Meddela "Det gick inte: $($_.Exception.Message)" 'Error' }
-    Uppdatera-Konto
+    Atgard {
+        $u = Valt-Konto; if (-not $u) { return }
+        $f = [int]$numFran.Value; $t = [int]$numTill.Value
+        if ($t -le $f) { Meddela 'Sluttiden måste vara senare än starttiden.' 'Warning'; return }
+        $null = Anropa POST '/api/inloggningstider' @{ konto = $u; fran = $f; till = $t }
+        Ladda-Data; Uppdatera-Konto
+    }
 })
 
 $btnAllaTider.Add_Click({
-    $u = Valt-Konto; if (-not $u) { return }
-    if (-not (Fraga "Låta $u logga in alla tider?")) { return }
-    try { Ta-Bort-Inloggningstider $u; Logga "Inloggningstider borttagna för $u" }
-    catch { Meddela "Det gick inte: $($_.Exception.Message)" 'Error' }
-    Uppdatera-Konto
+    Atgard {
+        $u = Valt-Konto; if (-not $u) { return }
+        if (-not (Fraga "Låta $u logga in alla tider?")) { return }
+        $null = Anropa POST '/api/inloggningstider' @{ konto = $u; ingen = $true }
+        Ladda-Data; Uppdatera-Konto
+    }
 })
 
 $btnValj.Add_Click({
-    $u = Valt-Konto
-    $lista = @(Get-Process -IncludeUserName -ErrorAction SilentlyContinue |
-        Where-Object { $_.UserName -and ((($_.UserName -split '\\')[-1] -eq $u) -or $_.MainWindowTitle) } |
-        Sort-Object ProcessName -Unique |
-        Select-Object @{ n = 'Processnamn'; e = { $_.ProcessName } },
-                      @{ n = 'Användare';   e = { ($_.UserName -split '\\')[-1] } },
-                      @{ n = 'Fönster';     e = { $_.MainWindowTitle } },
-                      @{ n = 'Sökväg';      e = { $_.Path } })
-    if ($lista.Count -eq 0) { Meddela 'Hittade inga program. Starta programmet och försök igen.'; return }
-    $val = $lista | Out-GridView -Title 'Välj program att begränsa (Ctrl+klick för flera), tryck OK' -OutputMode Multiple
-    foreach ($v in @($val)) { if ($v) { $grid.Rows.Add($true, $v.Processnamn, $v.Processnamn, 60, 0, 0) | Out-Null } }
+    Atgard {
+        $u = Valt-Konto; if (-not $u) { return }
+        $r = Anropa GET ('/api/processer?konto=' + [uri]::EscapeDataString($u))
+        $lista = @($r.Program | Where-Object { $_ })
+        if ($lista.Count -eq 0) { Meddela "Hittade inga program som körs på kontot $u. Starta programmet på det kontot och försök igen."; return }
+        $val = $lista | Select-Object Processnamn, Beskrivning, @{ n = 'Sökväg'; e = { $_.Sokvag } } |
+               Out-GridView -Title "Välj program att begränsa för $u (Ctrl+klick för flera), tryck OK" -OutputMode Multiple
+        $std = $(if ((Total-Valt) -gt 0) { '' } else { '60' })     # med totaltid räcker oftast den
+        foreach ($v in @($val)) { if ($v) { $grid.Rows.Add($true, $v.Processnamn, $v.Processnamn, $std, 0, 0) | Out-Null } }
+    }
 })
 
 $btnTaBort.Add_Click({
@@ -1775,100 +2572,116 @@ $btnTaBort.Add_Click({
 })
 
 $btnSparaGr.Add_Click({
-    $u = Valt-Konto
-    if (-not $u) { Meddela 'Välj ett konto överst först.' 'Warning'; return }
-    $grid.EndEdit() | Out-Null
-    $rader = foreach ($r in $grid.Rows) {
-        if ($r.IsNewRow) { continue }
-        [pscustomobject]@{
-            Aktiv = $r.Cells['Aktiv'].Value; Namn = $r.Cells['Namn'].Value; Processer = [string]$r.Cells['Processer'].Value
-            Minuter = $r.Cells['Minuter'].Value; PausEfter = $r.Cells['PausEfter'].Value; PausLangd = $r.Cells['PausLangd'].Value }
-    }
-    try { $lista = @(Kontrollera-Granser @($rader)) }
-    catch { Meddela $_.Exception.Message 'Warning'; return }
-    try {
-        Spara-Granser $u ([int]$numVarna.Value) $lista
+    Atgard {
+        $u = Valt-Konto
+        if (-not $u) { Meddela 'Välj ett konto överst först.' 'Warning'; return }
+        $grid.EndEdit() | Out-Null
+        $rader = @(foreach ($r in $grid.Rows) {
+            if ($r.IsNewRow) { continue }
+            [pscustomobject]@{
+                Aktiv = ($r.Cells['Aktiv'].Value -ne $false); Namn = [string]$r.Cells['Namn'].Value
+                Processer = [string]$r.Cells['Processer'].Value; Minuter = [string]$r.Cells['Minuter'].Value
+                PausEfter = [string]$r.Cells['PausEfter'].Value; PausLangd = [string]$r.Cells['PausLangd'].Value }
+        })
+        try { $null = @(Kontrollera-Granser $rader) } catch { Meddela $_.Exception.Message 'Warning'; return }
+        $tot = Total-Valt
+        if ($tot -gt 1440) { Meddela 'Den totala tiden kan vara högst 24 timmar.' 'Warning'; return }
+        $null = Anropa POST '/api/granser' @{ konto = $u; varna = [int]$numVarna.Value; granser = $rader; total = $tot }
         $txt = "Programgränserna är sparade för $u."
-        if (-not (Get-ScheduledTask -TaskName $Uppgift -ErrorAction SilentlyContinue)) {
-            $txt += "`r`n`r`nOBS: Programbevakningen är inte installerad. Tryck 'Installera / uppdatera' överst."
-        }
+        if ($tot -gt 0) { $txt += " Total tid per dag: $(Tid-Text $tot)." }
+        if ($Script:SenasteTjanst -and $Script:SenasteTjanst.Niva -ne 'ok') { $txt += "`r`n`r`nOBS: AppLimit-tjänsten: $($Script:SenasteTjanst.Text)." }
         Meddela $txt
-    } catch { Meddela "Det gick inte att spara: $($_.Exception.Message)" 'Error' }
-    Ladda-Granser; Uppdatera-Status
+        Ladda-Data; Ladda-Granser; Uppdatera-Status
+    }
 })
 
 $btn15.Add_Click({ Andra-Markerat 'extra' 15 })
 $btn30.Add_Click({ Andra-Markerat 'extra' 30 })
 $btnNoll.Add_Click({ Andra-Markerat 'nollstall' })
 $btnPaus.Add_Click({ Andra-Markerat 'avbrytpaus' })
-$btnLogg.Add_Click({
-    if (Test-Path -LiteralPath $LoggFil) { Start-Process notepad.exe -ArgumentList "`"$LoggFil`"" }
-    else { Meddela 'Loggen är tom än så länge.' }
-})
+$btnLogg.Add_Click({ Atgard { $r = Anropa GET '/api/logg'; Visa-Logg @($r.Rader) } })
 
 $btnLosen.Add_Click({
-    if ($txtL1.Text -cne $txtL2.Text) { Meddela 'Lösenorden är inte likadana.' 'Warning'; return }
-    try {
-        Satt-Webblosenord $txtL1.Text
-        $txtL1.Text = ''; $txtL2.Text = ''
-        # Starta om webbåtkomsten så att alla som är inloggade med det gamla lösenordet loggas ut
-        if (Get-ScheduledTask -TaskName $WebbUppgift -ErrorAction SilentlyContinue) {
-            Stop-ScheduledTask -TaskName $WebbUppgift -ErrorAction SilentlyContinue
-            Start-ScheduledTask -TaskName $WebbUppgift
-        }
-        Meddela 'Lösenordet för webbåtkomst är sparat.'
-    } catch { Meddela $_.Exception.Message 'Warning' }
-    Uppdatera-Webb -Allt
+    Atgard {
+        if ($txtL1.Text -cne $txtL2.Text) { Meddela 'De nya lösenorden är inte likadana.' 'Warning'; return }
+        if ($txtL1.Text.Length -lt 8) { Meddela 'Lösenordet måste vara minst 8 tecken.' 'Warning'; return }
+        $null = Anropa POST '/api/losenord' @{ nuvarande = $txtL0.Text; nytt = $txtL1.Text }
+        $txtL0.Text = ''; $txtL1.Text = ''; $txtL2.Text = ''
+        Meddela 'Adminlösenordet är bytt. Alla som var inloggade på webbsidan har loggats ut.'
+    }
 })
 
 $btnWebbPa.Add_Click({
-    try {
+    Atgard {
         $form.Cursor = 'WaitCursor'
-        Aktivera-Webb ([int]$numPort.Value)
-        $form.Cursor = 'Default'
+        try {
+            $null = Anropa POST '/api/webb' @{ pa = $true; port = [int]$numPort.Value }
+            Start-Sleep -Milliseconds 500
+            [void](Vanta-Pa-Tjanst 10)
+        } finally { $form.Cursor = 'Default' }
+        Uppdatera-Webb -Allt
         Meddela ("Webbåtkomsten är på.`r`n`r`nÖppna någon av adresserna i rutan i webbläsaren på den andra datorn. " +
                  "Webbläsaren varnar första gången för certifikatet - välj Avancerat och fortsätt.")
-    } catch { $form.Cursor = 'Default'; Meddela "Det gick inte att slå på webbåtkomsten: $($_.Exception.Message)" 'Error' }
-    Uppdatera-Webb -Allt
+    }
 })
 
 $btnWebbAv.Add_Click({
-    if (-not (Fraga 'Stänga av webbåtkomsten? Lösenordet sparas så att du kan slå på den igen senare.')) { return }
-    try { Avaktivera-Webb } catch { Meddela "Det gick inte: $($_.Exception.Message)" 'Error' }
-    Uppdatera-Webb -Allt
+    Atgard {
+        if (-not (Fraga 'Stänga av webbåtkomsten? Du kan slå på den igen senare.')) { return }
+        $null = Anropa POST '/api/webb' @{ pa = $false }
+        Start-Sleep -Milliseconds 500
+        [void](Vanta-Pa-Tjanst 10)
+        Uppdatera-Webb -Allt
+    }
 })
 
+$tabs.Add_SelectedIndexChanged({ if ($tabs.SelectedTab -eq $tab4) { Atgard { Uppdatera-Webb -Allt } } })
+
 $btnInst.Add_Click({
-    try {
-        Installera
-        Logga 'AppLimit installerat/uppdaterat'
-        Meddela ("Klart! Programbevakningen körs och startar automatiskt med datorn.`r`n`r`n" +
-                 "Genvägar:`r`n - 'AppLimit' på ditt skrivbord (inställningar, kräver admin)`r`n" +
-                 " - 'Min tid' på allas skrivbord (visar återstående tid)")
-    } catch { Meddela "Installationen misslyckades: $($_.Exception.Message)" 'Error' }
-    Uppdatera-Tjanst; Uppdatera-Webb -Allt
+    Atgard {
+        if (-not (Kor-Som-Admin '-Installera')) { return }
+        if (-not (Vanta-Pa-Tjanst 30)) { Meddela 'AppLimit-tjänsten svarar inte efter installationen. Prova att starta om datorn.' 'Warning'; return }
+        Ladda-Data; Fyll-Konton; Uppdatera-Konto; Uppdatera-Status
+        if ($tabs.SelectedTab -eq $tab4) { Uppdatera-Webb -Allt }
+    }
 })
 
 $btnAvinst.Add_Click({
-    if (-not (Fraga "Ta bort programbevakningen, webbåtkomsten, alla programgränser och genvägarna?`r`n`r`nInloggningstider och kontotyp ändras inte.")) { return }
-    try { Avinstallera; Meddela 'AppLimit är avinstallerat.' }
-    catch { Meddela "Det gick inte: $($_.Exception.Message)" 'Error' }
-    Uppdatera-Tjanst; Uppdatera-Webb -Allt; Ladda-Granser; Uppdatera-Status
+    Atgard {
+        if (-not (Kor-Som-Admin '-Avinstallera')) { return }
+        Start-Sleep -Seconds 1
+        if (-not (Get-Service -Name $TjanstNamn -ErrorAction SilentlyContinue) -or -not (Vanta-Pa-Tjanst 2)) { $form.Close() }
+    }
 })
 
 $timer = New-Object Windows.Forms.Timer
 $timer.Interval = 5000
-$timer.Add_Tick({ Uppdatera-Status; Uppdatera-Tjanst; Uppdatera-Webb })
+$timer.Add_Tick({
+    try {
+        $s = Api GET '/api/status' $null 10000
+        Visa-Status $s.Status $s.Total
+        Visa-Tjanst $s.Tjanst
+        if ($tabs.SelectedTab -eq $tab4) { Uppdatera-Webb }
+    } catch {
+        if ($_.Exception.Data['Kod'] -eq 401) {
+            $timer.Stop()
+            if (Logga-In) { $timer.Start() } else { $form.Close() }
+        } else {
+            $lblTjanst.Text = 'AppLimit-tjänsten: svarar inte just nu'
+            $lblTjanst.ForeColor = $Farger.fel
+        }
+    }
+})
 
 # ---- Start ----
 $form.Add_Shown({
-    $konton = @(Lokala-Konton)
-    foreach ($n in $konton) { [void]$cmbKonto.Items.Add($n) }
-    $forval = Standard-Konto $konton
-    if ($forval) { $cmbKonto.SelectedItem = $forval }
-    Ladda-Granser; Uppdatera-Status; Uppdatera-Tjanst; Uppdatera-Webb -Allt
-    $timer.Start()
+    Atgard {
+        Ladda-Data; Fyll-Konton; Uppdatera-Konto; Ladda-Granser; Uppdatera-Status
+    }
 })
-$form.Add_FormClosed({ $timer.Stop() })
+$form.Add_FormClosed({
+    $timer.Stop()
+    try { $null = Api POST '/api/logout' $null 3000 } catch { }
+})
 
 [void]$form.ShowDialog()

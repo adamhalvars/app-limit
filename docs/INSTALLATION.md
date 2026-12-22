@@ -5,7 +5,7 @@ Den här guiden visar hur du installerar AppLimit på en Windows-dator. Det tar 
 ## Det här behöver du
 
 - Windows 10 eller 11 (Home eller Pro)
-- Ett **administratörskonto** för dig som förälder (med lösenord)
+- Ett **administratörskonto** för dig som förälder (med lösenord). Det behövs bara vid installationen, och om du glömmer adminlösenordet.
 - Ett **lokalt standardkonto** för barnet
 - Filen `AppLimit.ps1`
 
@@ -18,8 +18,8 @@ Den här guiden visar hur du installerar AppLimit på en Windows-dator. Det tar 
 
 ## Steg 2 – Starta AppLimit första gången
 
-1. Logga in på **ditt administratörskonto**.
-2. Högerklicka på Start-knappen och välj **Terminal (administratör)** eller **Windows PowerShell (administratör)**.
+1. Logga in på valfritt konto (ditt administratörskonto går bra, men det behövs inte).
+2. Högerklicka på Start-knappen och välj **Terminal** eller **Windows PowerShell**.
 3. Gå till mappen där filen ligger, till exempel:
 
    ```powershell
@@ -38,28 +38,32 @@ Den här guiden visar hur du installerar AppLimit på en Windows-dator. Det tar 
    powershell -ExecutionPolicy Bypass -File .\AppLimit.ps1
    ```
 
-   Inställningsfönstret **AppLimit – föräldrakontroll** öppnas. Om du inte körde som administratör frågar Windows om behörighet – svara **Ja**.
+## Steg 3 – Installera tjänsten och välj adminlösenord
 
-## Steg 3 – Installera bevakningen
+1. AppLimit frågar om du vill installera. Svara **Ja**.
+2. Windows frågar efter behörighet. Svara **Ja**, eller logga in med ett administratörskonto om du sitter på ett standardkonto.
+3. Välj ett **adminlösenord** (minst 8 tecken) och skriv det två gånger. Det är ett eget lösenord för AppLimit, inte ditt Windows-lösenord. Det används både i inställningsfönstret och för webbåtkomsten.
+4. Du får ett meddelande om att tjänsten körs.
+5. Logga in med adminlösenordet. Inställningsfönstret **AppLimit – föräldrakontroll** öppnas.
 
-1. Välj barnets konto i listan **Konto som begränsas** högst upp.
-2. Tryck på **Installera / uppdatera**.
-3. Du får ett meddelande om att programbevakningen körs.
+Raden **AppLimit-tjänsten** högst upp ska nu visa **körs** i grönt. Välj barnets konto i listan **Konto som begränsas** och fortsätt med steg 4.
 
-Raden **Programbevakning** högst upp ska nu visa **körs** i grönt.
+> Kommer du från version 1 (med schemalagda uppgifter)? Då tas de gamla uppgifterna bort automatiskt, och lösenordet du valde för webbåtkomsten blir adminlösenordet. Var webbåtkomsten påslagen förblir den det.
 
 ### Det här händer vid installationen
 
 | Vad | Var |
 |---|---|
 | Programmet kopieras | `C:\Program Files\AppLimit\AppLimit.ps1` |
-| Inställningar, förbrukning och logg (bara admin kan läsa) | `C:\ProgramData\AppLimit\` |
+| Tjänstprogrammet byggs (en liten fil som startar skriptet) | `C:\Program Files\AppLimit\AppLimitTjanst.exe` |
+| Windows-tjänsten **AppLimit föräldrakontroll** (namn `AppLimit`), körs som SYSTEM, startar automatiskt med datorn och startas om om den kraschar | Tjänster (`services.msc`) |
+| Inställningar, adminlösenord (som hash), förbrukning och logg – bara admin och tjänsten kan läsa | `C:\ProgramData\AppLimit\` |
 | Status för "Min tid" (alla kan läsa) | `C:\ProgramData\AppLimitStatus\` |
-| Schemalagd uppgift **AppLimit** som körs som SYSTEM och startar med datorn | Schemaläggaren |
-| Genväg **AppLimit** (inställningar) | Ditt skrivbord |
+| Genväg **AppLimit** (inställningar) | Ditt skrivbord och Start-menyn för alla användare |
 | Genväg **Min tid** (visar kvarvarande tid) | Alla användares skrivbord |
+| Genväg **Min tid (webbsida)** (samma sak i webbläsaren) | Alla användares skrivbord |
 
-När installationen är klar kan du ta bort den nedladdade filen. Från och med nu använder du genvägen **AppLimit** på skrivbordet.
+När installationen är klar kan du ta bort den nedladdade filen. Från och med nu använder du genvägen **AppLimit**. Den fungerar från alla konton, även barnets: utan adminlösenordet kommer man inte längre än inloggningsrutan.
 
 ## Steg 4 – Ställ in gränser
 
@@ -68,15 +72,17 @@ Fortsätt med [ADMINISTRATION.md](ADMINISTRATION.md) för att sätta inloggnings
 ## Uppdatera till en ny version
 
 1. Ladda ner den nya `AppLimit.ps1`.
-2. Kör den på samma sätt som i steg 2.
-3. Tryck **Installera / uppdatera**. Dina inställningar och dagens förbrukning sparas.
+2. Kör den på samma sätt som i steg 2 och logga in med adminlösenordet. Raden högst upp visar att den installerade versionen skiljer sig från filen.
+3. Tryck **Installera / uppdatera** och svara **Ja** när Windows frågar. Tjänsten stoppas, uppdateras och startas igen. Dina inställningar, ditt adminlösenord och dagens förbrukning sparas.
+
+Kommer du från version 1 svarar du i stället **Ja** på frågan om att installera direkt när du startar filen.
 
 ## Avinstallera
 
-1. Öppna **AppLimit** från skrivbordet.
-2. Tryck **Avinstallera** och bekräfta.
+1. Öppna **AppLimit** och logga in.
+2. Tryck **Avinstallera**, svara **Ja** när Windows frågar och bekräfta.
 
-Det tar bort bevakningen, webbåtkomsten (uppgift, brandväggsregel och certifikat), alla programgränser, data och genvägar.
+Det tar bort tjänsten, webbåtkomsten (brandväggsregel och certifikat), alla programgränser, data och genvägar.
 **Inloggningstider och kontotyp ändras inte** – ta bort inloggningsbegränsningen under fliken *Inloggningstider* först om du vill det.
 
 ## Felsökning
@@ -85,10 +91,13 @@ Det tar bort bevakningen, webbåtkomsten (uppgift, brandväggsregel och certifik
 |---|---|
 | *"kan inte läsas in eftersom körning av skript är inaktiverad"* | Du glömde `-ExecutionPolicy Bypass`, eller `Unblock-File`. Kör kommandona i steg 2 igen. |
 | Inget händer när jag dubbelklickar på `.ps1`-filen | Dubbelklick öppnar bara filen i Anteckningar. Använd kommandona i steg 2. |
-| *Programbevakning: installerad men körs inte* | Tryck **Installera / uppdatera** igen, eller starta om datorn. |
-| *Programbevakning: gammal version* | Tryck **Installera / uppdatera**. |
+| *AppLimit-tjänsten: installerad men körs inte* | Starta om datorn, eller tryck **Installera / uppdatera**. Du kan också starta tjänsten **AppLimit föräldrakontroll** i `services.msc`. |
+| *Tjänsten körs, men bevakningen har inte svarat på en stund* | Vänta en halv minut – tjänsten startar om bevakningen själv. Hjälper det inte, kolla loggen och tryck **Installera / uppdatera**. |
+| *Installerad version ..., den här filen är ...* | Tryck **Installera / uppdatera**. |
+| *Får ingen kontakt med AppLimit-tjänsten* när fönstret öppnas | Tjänsten körs inte. AppLimit frågar om du vill installera om den – svara **Ja**. Annars: starta om datorn. |
 | "Min tid" säger *Bevakningen verkar inte vara igång* | Samma som ovan – bevakningen har stannat. |
-| Webbsidan går inte att nå från den andra datorn | Kontrollera att fliken *Webbåtkomst* säger **på**, att båda enheterna är på samma nätverk och att nätverket är inställt som **Privat** i Windows. Prova adressen med IP-nummer i stället för datornamnet. |
-| *Webbåtkomst: påslagen men körs inte* | Tryck **Starta om / byt port**. Kolla loggen. Om porten används av något annat, välj en annan port. |
-| Jag har glömt lösenordet till webbsidan | Öppna AppLimit på datorn och spara ett nytt lösenord under fliken *Webbåtkomst*. |
-| Antivirus varnar | Skriptet stänger andra program, vilket ibland flaggas. Läs koden och lägg till ett undantag för `C:\Program Files\AppLimit` om du litar på den. |
+| Jag har glömt adminlösenordet | Klicka **Glömt lösenordet?** i inloggningsrutan. Windows frågar efter ett administratörskonto, sedan väljer du ett nytt adminlösenord. |
+| *För många felaktiga försök* | Inloggningen är spärrad en stund (högst 15 minuter) efter fem fel i rad. Spärren på datorn och på webben räknas var för sig. |
+| Webbsidan går inte att nå från den andra datorn | Kontrollera att fliken *Lösenord och webbåtkomst* säger **på**, att båda enheterna är på samma nätverk och att nätverket är inställt som **Privat** i Windows. Prova adressen med IP-nummer i stället för datornamnet. |
+| *Webbåtkomst: påslagen men körs inte* | Raden visar orsaken. Oftast används porten av något annat – välj en annan port och tryck **Starta om / byt port**. |
+| Antivirus varnar | Skriptet stänger andra program, och tjänsten är en exe-fil som byggs på datorn, vilket ibland flaggas. Läs koden och lägg till ett undantag för `C:\Program Files\AppLimit` om du litar på den. |
