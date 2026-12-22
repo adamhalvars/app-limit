@@ -33,7 +33,7 @@
 param([switch]$Tjanst, [switch]$Server, [switch]$Webb, [switch]$Visa,
       [switch]$Installera, [switch]$Avinstallera, [switch]$NyttLosenord, [switch]$Vard)
 
-$Version    = '2.3'
+$Version    = '2.4'
 $IngenGrans = 1440                                           # Min/dag = 1440 (visas tomt) = ingen egen gräns, bara totaltiden
 
 # ------------------------------------------------------------------ Sökvägar
@@ -153,6 +153,180 @@ function Ny($typ, $x, $y, $w, $h, $text) {
     $c.Size     = New-Object Drawing.Size($w, $h)
     if ($text) { $c.Text = $text }
     return $c
+}
+
+# ------------------------------------------------------------------ Stil (fönstren) och ikon
+# Varma, lugna färger. Funktionerna används först när System.Drawing är laddat.
+$Tema = @{
+    Bakgrund = '#FBF7F0'; Yta = '#FFFFFF'; Text = '#2D3142'; Dim = '#6B7280'; Linje = '#E8E1D6'
+    Primar = '#2A9D8F'; PrimarMork = '#21867A'; PrimarLjus = '#E3F4F1'
+    Accent = '#F4A261'; Korall = '#E76F51'; Fel = '#D64545'; FelLjus = '#FCE8E6'; Varning = '#C77700'; VarningLjus = '#FDF1DC'
+    Meny = '#264653'; MenyAktiv = '#2F5D6B'; MenyText = '#E9F5F3'; MenyDim = '#A9C4C0'
+}
+function Farg([string]$hex) { [Drawing.ColorTranslator]::FromHtml($hex) }
+function Typsnitt([double]$storlek = 10.5, [switch]$Fet, [string]$namn = 'Segoe UI') {
+    $f = $(if ($Fet) { 'Segoe UI Semibold' } else { $namn })
+    New-Object Drawing.Font($f, [single]$storlek)
+}
+
+function Ny-Etikett([string]$text, [double]$storlek = 10.5, [switch]$Fet, [switch]$Dim, [int]$bredd = 0) {
+    $l = New-Object Windows.Forms.Label
+    $l.Text = $text
+    $l.Font = Typsnitt $storlek -Fet:$Fet
+    $l.ForeColor = Farg $(if ($Dim) { $Tema.Dim } else { $Tema.Text })
+    $l.BackColor = [Drawing.Color]::Transparent
+    if ($bredd -gt 0) { $l.AutoSize = $false; $l.MaximumSize = New-Object Drawing.Size($bredd, 0); $l.AutoSize = $true }
+    else { $l.AutoSize = $true }
+    $l.Margin = New-Object Windows.Forms.Padding(3, 10, 8, 3)
+    return $l
+}
+
+function Ny-Knapp([string]$text, [switch]$Sekundar, [switch]$Fara, [switch]$Liten) {
+    $b = New-Object Windows.Forms.Button
+    $b.Text = $text
+    $b.FlatStyle = 'Flat'
+    $b.Cursor = [Windows.Forms.Cursors]::Hand
+    $b.Font = Typsnitt $(if ($Liten) { 9.5 } else { 10.5 }) -Fet
+    $b.AutoSize = $true
+    $b.AutoSizeMode = 'GrowAndShrink'
+    $b.Padding = New-Object Windows.Forms.Padding(14, 6, 14, 6)
+    $b.Margin = New-Object Windows.Forms.Padding(0, 4, 10, 4)
+    $b.UseVisualStyleBackColor = $false
+    if ($Sekundar) {
+        $b.BackColor = Farg $Tema.Yta; $b.ForeColor = Farg $Tema.Text
+        $b.FlatAppearance.BorderColor = Farg $Tema.Linje; $b.FlatAppearance.BorderSize = 1
+        $b.FlatAppearance.MouseOverBackColor = Farg $Tema.PrimarLjus
+    } elseif ($Fara) {
+        $b.BackColor = Farg $Tema.Yta; $b.ForeColor = Farg $Tema.Fel
+        $b.FlatAppearance.BorderColor = Farg $Tema.Fel; $b.FlatAppearance.BorderSize = 1
+        $b.FlatAppearance.MouseOverBackColor = Farg $Tema.FelLjus
+    } else {
+        $b.BackColor = Farg $Tema.Primar; $b.ForeColor = [Drawing.Color]::White
+        $b.FlatAppearance.BorderSize = 0
+        $b.FlatAppearance.MouseOverBackColor = Farg $Tema.PrimarMork
+    }
+    return $b
+}
+
+# Vit "kort"-yta med luft runt innehållet
+function Ny-Kort([int]$luft = 20) {
+    $p = New-Object Windows.Forms.Panel
+    $p.BackColor = Farg $Tema.Yta
+    $p.Padding = New-Object Windows.Forms.Padding($luft)
+    return $p
+}
+
+# Rad med kontroller som radbryts när fönstret är smalt
+function Ny-Rad([switch]$Uppifran) {
+    $f = New-Object Windows.Forms.FlowLayoutPanel
+    $f.AutoSize = $true
+    $f.AutoSizeMode = 'GrowAndShrink'
+    $f.WrapContents = $true
+    $f.BackColor = [Drawing.Color]::Transparent
+    if ($Uppifran) { $f.FlowDirection = 'TopDown'; $f.WrapContents = $false }
+    return $f
+}
+
+function Stil-Grid($g) {
+    $g.BorderStyle = 'None'
+    $g.BackgroundColor = Farg $Tema.Yta
+    $g.GridColor = Farg $Tema.Linje
+    $g.CellBorderStyle = 'SingleHorizontal'
+    $g.EnableHeadersVisualStyles = $false
+    $g.ColumnHeadersBorderStyle = 'None'
+    $g.ColumnHeadersHeightSizeMode = 'DisableResizing'
+    $g.ColumnHeadersHeight = 42
+    $g.ColumnHeadersDefaultCellStyle.BackColor = Farg $Tema.PrimarLjus
+    $g.ColumnHeadersDefaultCellStyle.ForeColor = Farg $Tema.Text
+    $g.ColumnHeadersDefaultCellStyle.Font = Typsnitt 10.5 -Fet
+    $g.ColumnHeadersDefaultCellStyle.Padding = New-Object Windows.Forms.Padding(6, 0, 0, 0)
+    $g.ColumnHeadersDefaultCellStyle.SelectionBackColor = Farg $Tema.PrimarLjus
+    $g.RowTemplate.Height = 38
+    $g.DefaultCellStyle.Font = Typsnitt 11
+    $g.DefaultCellStyle.ForeColor = Farg $Tema.Text
+    $g.DefaultCellStyle.Padding = New-Object Windows.Forms.Padding(6, 0, 0, 0)
+    $g.DefaultCellStyle.SelectionBackColor = Farg '#CFEDE8'
+    $g.DefaultCellStyle.SelectionForeColor = Farg $Tema.Text
+    $g.AlternatingRowsDefaultCellStyle.BackColor = Farg '#FCFAF6'
+    $g.RowHeadersVisible = $false
+}
+
+function Stil-Tal($n, [double]$storlek = 11) {
+    $n.Font = Typsnitt $storlek
+    $n.BorderStyle = 'FixedSingle'
+    $n.Margin = New-Object Windows.Forms.Padding(0, 6, 6, 3)
+}
+
+# Ikonen: rundad ruta med en klocka, och ett litet hjärta för familjen.
+# $typ 'admin' = grön (inställningarna), 'mintid' = orange ("Min tid").
+function Rita-Ikon([int]$s, [string]$typ = 'admin') {
+    $bmp = New-Object Drawing.Bitmap($s, $s, [Drawing.Imaging.PixelFormat]::Format32bppArgb)
+    $g = [Drawing.Graphics]::FromImage($bmp)
+    try {
+        $g.SmoothingMode = 'AntiAlias'
+        $g.Clear([Drawing.Color]::Transparent)
+        $f1, $f2 = $(if ($typ -eq 'mintid') { (Farg '#F6B26B'), (Farg '#E76F51') } else { (Farg '#3DBEAD'), (Farg '#21867A') })
+        $m = [single]($s * 0.04); $b = [single]($s - 2 * $m); $r = [single]($s * 0.24)
+        $vag = New-Object Drawing.Drawing2D.GraphicsPath
+        $vag.AddArc($m, $m, $r, $r, 180, 90); $vag.AddArc($m + $b - $r, $m, $r, $r, 270, 90)
+        $vag.AddArc($m + $b - $r, $m + $b - $r, $r, $r, 0, 90); $vag.AddArc($m, $m + $b - $r, $r, $r, 90, 90)
+        $vag.CloseFigure()
+        $pensel = New-Object Drawing.Drawing2D.LinearGradientBrush((New-Object Drawing.PointF(0, 0)), (New-Object Drawing.PointF($s, $s)), $f1, $f2)
+        $g.FillPath($pensel, $vag)
+        # Urtavla
+        $cx = [single]($s * 0.47); $cy = [single]($s * 0.47); $rr = [single]($s * 0.29)
+        $g.FillEllipse([Drawing.Brushes]::White, $cx - $rr, $cy - $rr, 2 * $rr, 2 * $rr)
+        $mork = Farg '#264653'
+        $penna = New-Object Drawing.Pen($mork, [single][math]::Max(1.2, $s * 0.055))
+        $penna.StartCap = 'Round'; $penna.EndCap = 'Round'
+        $g.DrawLine($penna, $cx, $cy, $cx, $cy - $rr * 0.68)                  # minutvisare (12)
+        $g.DrawLine($penna, $cx, $cy, $cx + $rr * 0.48, $cy + $rr * 0.22)     # timvisare (ca 4)
+        if ($s -ge 24) {
+            $p = [single]($s * 0.035)
+            foreach ($v in 0, 90, 180, 270) {
+                $rad = $v * [math]::PI / 180
+                $g.FillEllipse((New-Object Drawing.SolidBrush($mork)), $cx + [math]::Sin($rad) * $rr * 0.82 - $p / 2, $cy - [math]::Cos($rad) * $rr * 0.82 - $p / 2, $p, $p)
+            }
+        }
+        # Hjärta nere till höger
+        $h = [single]($s * 0.34); $hx = [single]($s * 0.60); $hy = [single]($s * 0.60)
+        $hj = New-Object Drawing.Drawing2D.GraphicsPath
+        $hj.AddBezier($hx + $h / 2, $hy + $h * 0.98, $hx - $h * 0.12, $hy + $h * 0.52, $hx + $h * 0.02, $hy - $h * 0.14, $hx + $h / 2, $hy + $h * 0.30)
+        $hj.AddBezier($hx + $h / 2, $hy + $h * 0.30, $hx + $h * 0.98, $hy - $h * 0.14, $hx + $h * 1.12, $hy + $h * 0.52, $hx + $h / 2, $hy + $h * 0.98)
+        $hj.CloseFigure()
+        $kant = New-Object Drawing.Pen([Drawing.Color]::White, [single][math]::Max(1, $s * 0.035))
+        $g.FillPath((New-Object Drawing.SolidBrush($(if ($typ -eq 'mintid') { Farg '#2A9D8F' } else { Farg '#E76F51' }))), $hj)
+        $g.DrawPath($kant, $hj)
+    } finally { $g.Dispose() }
+    return $bmp
+}
+
+# .ico med flera storlekar (PNG inuti, fungerar från Windows Vista)
+function Ikon-Bytes([string]$typ = 'admin') {
+    $storlekar = 16, 24, 32, 48, 64, 128, 256
+    $pngs = foreach ($s in $storlekar) {
+        $bmp = Rita-Ikon $s $typ
+        $ms = New-Object IO.MemoryStream
+        try { $bmp.Save($ms, [Drawing.Imaging.ImageFormat]::Png); , $ms.ToArray() } finally { $ms.Dispose(); $bmp.Dispose() }
+    }
+    $ut = New-Object IO.MemoryStream
+    $w = New-Object IO.BinaryWriter($ut)
+    $w.Write([uint16]0); $w.Write([uint16]1); $w.Write([uint16]$storlekar.Count)
+    $offset = 6 + 16 * $storlekar.Count
+    for ($i = 0; $i -lt $storlekar.Count; $i++) {
+        $s = $storlekar[$i]
+        $w.Write([byte]($s % 256)); $w.Write([byte]($s % 256)); $w.Write([byte]0); $w.Write([byte]0)
+        $w.Write([uint16]1); $w.Write([uint16]32); $w.Write([uint32]$pngs[$i].Length); $w.Write([uint32]$offset)
+        $offset += $pngs[$i].Length
+    }
+    foreach ($p in $pngs) { $w.Write($p) }
+    $w.Flush()
+    return , $ut.ToArray()
+}
+
+function Ny-Ikon([string]$typ = 'admin') {
+    $ms = New-Object IO.MemoryStream(, (Ikon-Bytes $typ))
+    return New-Object Drawing.Icon($ms)
 }
 
 # Pausläge för en gräns: Till = när en pågående paus slutar, Om = minuter till nästa paus ($null = ingen)
@@ -1768,22 +1942,41 @@ if ($Visa) {
 
     $f = New-Object Windows.Forms.Form
     $f.Text = 'Min tid'
-    $f.ClientSize = New-Object Drawing.Size(470, 300)
+    $f.Icon = Ny-Ikon 'mintid'
+    $f.ClientSize = New-Object Drawing.Size(620, 480)
+    $f.MinimumSize = New-Object Drawing.Size(480, 400)
     $f.StartPosition = 'CenterScreen'
-    $f.FormBorderStyle = 'FixedSingle'; $f.MaximizeBox = $false
-    $f.Font = New-Object Drawing.Font('Segoe UI', 10)
+    $f.BackColor = Farg $Tema.Bakgrund
+    $f.Font = Typsnitt 11
+    $f.Padding = New-Object Windows.Forms.Padding(24, 18, 24, 18)
 
-    $lblRubrik = Ny Label 12 10 446 26 "Hej $env:USERNAME!"
-    $lblRubrik.Font = New-Object Drawing.Font('Segoe UI', 12, [Drawing.FontStyle]::Bold)
-    $lblInlogg = Ny Label 12 40 446 22 ''
-    $gridV = Ny DataGridView 12 68 446 190
-    $gridV.ReadOnly = $true; $gridV.AllowUserToAddRows = $false; $gridV.RowHeadersVisible = $false
+    # Huvud: ikon, hälsning och inloggningstid
+    $huvud = New-Object Windows.Forms.Panel
+    $huvud.Dock = 'Top'; $huvud.Height = 78
+    $pic = New-Object Windows.Forms.PictureBox
+    $pic.Image = Rita-Ikon 56 'mintid'; $pic.Size = New-Object Drawing.Size(56, 56); $pic.Location = New-Object Drawing.Point(0, 4)
+    $lblRubrik = Ny-Etikett "Hej $env:USERNAME!" 18 -Fet; $lblRubrik.Location = New-Object Drawing.Point(68, 0)
+    $lblInlogg = Ny-Etikett '' 11 -Dim; $lblInlogg.Location = New-Object Drawing.Point(71, 38)
+    $huvud.Controls.AddRange(@($pic, $lblRubrik, $lblInlogg))
+
+    # Stor ruta med den totala speltiden
+    $kortV = Ny-Kort 16; $kortV.Dock = 'Top'; $kortV.Height = 92
+    $kortV.BackColor = Farg $Tema.PrimarLjus
+    $lblVRubrik = Ny-Etikett 'Speltid kvar idag' 10.5 -Dim; $lblVRubrik.Location = New-Object Drawing.Point(18, 10)
+    $lblVKvar = Ny-Etikett '' 22 -Fet; $lblVKvar.Location = New-Object Drawing.Point(16, 36)
+    $kortV.Controls.AddRange(@($lblVRubrik, $lblVKvar))
+    $luftV = New-Object Windows.Forms.Panel; $luftV.Dock = 'Top'; $luftV.Height = 14
+
+    $gridV = New-Object Windows.Forms.DataGridView
+    Stil-Grid $gridV
+    $gridV.Dock = 'Fill'
+    $gridV.ReadOnly = $true; $gridV.AllowUserToAddRows = $false; $gridV.AllowUserToResizeRows = $false
     $gridV.AutoSizeColumnsMode = 'Fill'; $gridV.SelectionMode = 'FullRowSelect'
-    $gridV.BackgroundColor = [Drawing.SystemColors]::Window
     foreach ($c in 'Program', 'Kvar idag', 'Paus') { $gridV.Columns.Add($c, $c) | Out-Null }
-    $lblUppd = Ny Label 12 266 446 22 ''
-    $lblUppd.ForeColor = [Drawing.Color]::Gray
-    $f.Controls.AddRange(@($lblRubrik, $lblInlogg, $gridV, $lblUppd))
+    $lblUppd = Ny-Etikett '' 9.5 -Dim
+    $lblUppd.AutoSize = $false; $lblUppd.Dock = 'Bottom'; $lblUppd.Height = 30; $lblUppd.TextAlign = 'BottomLeft'
+    # Fill först, sedan Bottom och Top (dockning sker i omvänd ordning)
+    $f.Controls.AddRange(@($gridV, $lblUppd, $luftV, $kortV, $huvud))
 
     function Uppdatera-Visa {
         # Inloggningstid
@@ -1805,11 +1998,16 @@ if ($Visa) {
         $gridV.Rows.Clear()
         if (-not $s) { $lblUppd.Text = 'Ingen information ännu.'; return }
         $tot = $s.Total
+        $kortV.Visible = [bool]$tot; $luftV.Visible = [bool]$tot
         if ($tot) {
-            $kvar = $(if ($tot.KvarMin -le 0) { 'Slut för idag' } else { "$($tot.KvarMin) min (av $($tot.GransMin))" })
-            $i = $gridV.Rows.Add('Alla program (totalt)', $kvar, '')
-            $gridV.Rows[$i].DefaultCellStyle.Font = New-Object Drawing.Font('Segoe UI', 10, [Drawing.FontStyle]::Bold)
-            if ($tot.KvarMin -le 0) { $gridV.Rows[$i].DefaultCellStyle.ForeColor = [Drawing.Color]::DarkRed }
+            if ($tot.KvarMin -le 0) {
+                $lblVKvar.Text = 'Slut för idag'; $lblVKvar.ForeColor = Farg $Tema.Fel; $kortV.BackColor = Farg $Tema.FelLjus
+            } else {
+                $lblVKvar.Text = "$(Tid-Text $tot.KvarMin)  (av $(Tid-Text $tot.GransMin))"
+                $snart = ($tot.KvarMin -le 15)
+                $lblVKvar.ForeColor = Farg $(if ($snart) { $Tema.Varning } else { $Tema.PrimarMork })
+                $kortV.BackColor = Farg $(if ($snart) { $Tema.VarningLjus } else { $Tema.PrimarLjus })
+            }
         }
         foreach ($p in @($s.Program)) {
             if (-not $p) { continue }
@@ -1820,18 +2018,18 @@ if ($Visa) {
             elseif ($egen) { $kvar = "$($p.KvarMin) min (av $($p.GransMin))" }
             else { $kvar = "$($p.KvarMin) min (delad tid)" }
             $i = $gridV.Rows.Add($p.Namn, $kvar, $p.Paus)
-            if ($p.Aktiv -and -not $utanGrans -and $p.KvarMin -le 0) { $gridV.Rows[$i].DefaultCellStyle.ForeColor = [Drawing.Color]::DarkRed }
-            elseif ($p.Paus -like 'Paus till*') { $gridV.Rows[$i].DefaultCellStyle.ForeColor = [Drawing.Color]::DarkOrange }
+            if ($p.Aktiv -and -not $utanGrans -and $p.KvarMin -le 0) { $gridV.Rows[$i].DefaultCellStyle.ForeColor = Farg $Tema.Fel }
+            elseif ($p.Paus -like 'Paus till*') { $gridV.Rows[$i].DefaultCellStyle.ForeColor = Farg $Tema.Varning }
         }
         $gridV.ClearSelection()
         try {
             $upp = Till-Tid $s.Uppdaterad
             if (((Get-Date) - $upp).TotalSeconds -gt 90) {
-                $lblUppd.Text = 'Bevakningen verkar inte vara igång just nu.'; $lblUppd.ForeColor = [Drawing.Color]::DarkRed
+                $lblUppd.Text = 'Bevakningen verkar inte vara igång just nu.'; $lblUppd.ForeColor = Farg $Tema.Fel
             } else {
                 $txt = 'Uppdaterad {0:HH:mm:ss}' -f $upp
                 if ($s.Anvandare -and $s.Anvandare -ne $env:USERNAME) { $txt += "  (gränserna gäller kontot $($s.Anvandare))" }
-                $lblUppd.Text = $txt; $lblUppd.ForeColor = [Drawing.Color]::Gray
+                $lblUppd.Text = $txt; $lblUppd.ForeColor = Farg $Tema.Dim
             }
         } catch { }
     }
@@ -1876,36 +2074,56 @@ function Kor-Som-Admin([string]$lage) {
 function Losenord-Dialog([string]$rubrik, [string]$text, [switch]$Nytt, [switch]$Glomt) {
     $d = New-Object Windows.Forms.Form
     $d.Text = $rubrik
+    $d.Icon = Ny-Ikon 'admin'
     $d.StartPosition = 'CenterScreen'
     $d.FormBorderStyle = 'FixedDialog'; $d.MaximizeBox = $false; $d.MinimizeBox = $false
     $d.TopMost = $true; $d.ShowInTaskbar = $true
-    $d.Font = New-Object Drawing.Font('Segoe UI', 9)
-    $lbl = Ny Label 12 12 356 42 $text
-    $t1 = Ny TextBox 12 58 356 24
-    $t1.UseSystemPasswordChar = $true
-    $d.Controls.AddRange(@($lbl, $t1))
-    $y = 92
+    $d.BackColor = Farg $Tema.Bakgrund
+    $d.Font = Typsnitt 10.5
+    # Huvud med ikon och namn
+    $pic = New-Object Windows.Forms.PictureBox
+    $pic.Image = Rita-Ikon 52 'admin'; $pic.Size = New-Object Drawing.Size(52, 52); $pic.Location = New-Object Drawing.Point(28, 24)
+    $namn = Ny-Etikett 'AppLimit' 18 -Fet; $namn.Location = New-Object Drawing.Point(90, 22)
+    $slogan = Ny-Etikett 'Familjens skärmtid' 10 -Dim; $slogan.Location = New-Object Drawing.Point(93, 56)
+    $lbl = Ny-Etikett $text 10.5 -bredd 384; $lbl.Location = New-Object Drawing.Point(28, 96)
+    $d.Controls.AddRange(@($pic, $namn, $slogan, $lbl))
+    $d.PerformLayout()
+    $y = [math]::Max(140, $lbl.Bottom + 10)
+    function Ruta([int]$top) {
+        $t = New-Object Windows.Forms.TextBox
+        $t.UseSystemPasswordChar = $true; $t.Font = Typsnitt 13
+        $t.Location = New-Object Drawing.Point(28, $top); $t.Width = 384
+        return $t
+    }
+    $t1 = Ruta $y
+    $d.Controls.Add($t1)
+    $y += 46
     $t2 = $null
     if ($Nytt) {
-        $l2 = Ny Label 12 92 356 20 'Upprepa lösenordet:'
-        $t2 = Ny TextBox 12 114 356 24
-        $t2.UseSystemPasswordChar = $true
+        $l2 = Ny-Etikett 'Upprepa lösenordet:' 10.5; $l2.Location = New-Object Drawing.Point(28, $y)
+        $t2 = Ruta ($y + 24)
         $d.Controls.AddRange(@($l2, $t2))
-        $y = 148
+        $y += 74
     }
-    $ok = Ny Button 192 $y 85 28 'OK'; $ok.DialogResult = 'OK'
-    $av = Ny Button 283 $y 85 28 'Avbryt'; $av.DialogResult = 'Cancel'
-    $d.AcceptButton = $ok; $d.CancelButton = $av
+    $y += 8
+    $ok = Ny-Knapp $(if ($Nytt) { 'Spara' } else { 'Logga in' }); $ok.DialogResult = 'OK'
+    $av = Ny-Knapp 'Avbryt' -Sekundar; $av.DialogResult = 'Cancel'
     $d.Controls.AddRange(@($ok, $av))
+    $d.PerformLayout()
+    $av.Location = New-Object Drawing.Point((412 - $av.Width), $y)
+    $ok.Location = New-Object Drawing.Point(($av.Left - 10 - $ok.Width), $y)
+    $d.AcceptButton = $ok; $d.CancelButton = $av
     if ($Glomt) {
         $lnk = New-Object Windows.Forms.LinkLabel
-        $lnk.Location = New-Object Drawing.Point(12, ($y + 6))
-        $lnk.Size = New-Object Drawing.Size(170, 20)
+        $lnk.Location = New-Object Drawing.Point(28, ($y + 10))
+        $lnk.AutoSize = $true
         $lnk.Text = 'Glömt lösenordet?'
+        $lnk.LinkColor = Farg $Tema.PrimarMork; $lnk.ActiveLinkColor = Farg $Tema.Korall
         $lnk.Add_LinkClicked({ $this.FindForm().DialogResult = 'Retry' })
         $d.Controls.Add($lnk)
     }
-    $d.ClientSize = New-Object Drawing.Size(380, ($y + 42))
+    $d.ClientSize = New-Object Drawing.Size(440, ($y + $ok.Height + 28))
+    $d.Add_Shown({ $t1.Focus() })
     $d.Add_Shown({ $this.Activate() })
     try {
         $r = $d.ShowDialog()
@@ -1928,11 +2146,19 @@ function Fraga-Nytt-Losenord([string]$text) {
 }
 
 # ---- Installation ----
+# Genvägen startar PowerShell via "conhost --headless". Annars öppnar Windows 11 ett tomt
+# terminalfönster bakom AppLimit (Windows Terminal bryr sig inte om -WindowStyle Hidden).
+$ConhostExe = Join-Path $env:SystemRoot 'System32\conhost.exe'
 function Skapa-Genvag($fil, $argument, $ikon, $beskrivning) {
     $ws  = New-Object -ComObject WScript.Shell
     $lnk = $ws.CreateShortcut($fil)
-    $lnk.TargetPath   = $PsExe
-    $lnk.Arguments    = $argument
+    if (Test-Path -LiteralPath $ConhostExe) {
+        $lnk.TargetPath = $ConhostExe
+        $lnk.Arguments  = "--headless `"$PsExe`" $argument"
+    } else {
+        $lnk.TargetPath = $PsExe
+        $lnk.Arguments  = $argument
+    }
     $lnk.IconLocation = $ikon
     $lnk.Description  = $beskrivning
     $lnk.Save()
@@ -2020,13 +2246,19 @@ function Installera-Allt {
     Start-ScheduledTask -TaskName $TjanstUppgift -ErrorAction Stop
 
     # Genvägar. Inställningarna kräver inte längre administratör, så de finns även i Start-menyn för alla.
+    # Ikoner (ritas av skriptet, se Rita-Ikon)
+    $ikonAdmin = Join-Path $InstMapp 'AppLimit.ico'
+    $ikonMinTid = Join-Path $InstMapp 'MinTid.ico'
+    [IO.File]::WriteAllBytes($ikonAdmin, (Ikon-Bytes 'admin'))
+    [IO.File]::WriteAllBytes($ikonMinTid, (Ikon-Bytes 'mintid'))
     $argInst = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$InstSkript`""
-    Skapa-Genvag $GenvagAdmin $argInst "$env:SystemRoot\System32\shell32.dll,47" 'AppLimit - inställningar'
-    Skapa-Genvag $GenvagStart $argInst "$env:SystemRoot\System32\shell32.dll,47" 'AppLimit - inställningar'
-    Skapa-Genvag $GenvagMinTid "$argInst -Visa" "$env:SystemRoot\System32\shell32.dll,265" 'Se hur mycket tid du har kvar'
+    Skapa-Genvag $GenvagAdmin $argInst "$ikonAdmin,0" 'AppLimit - familjens skärmtid'
+    Skapa-Genvag $GenvagStart $argInst "$ikonAdmin,0" 'AppLimit - familjens skärmtid'
+    Skapa-Genvag $GenvagMinTid "$argInst -Visa" "$ikonMinTid,0" 'Se hur mycket tid du har kvar'
     # Webbsidan öppnas i standardwebbläsaren. Bevakningen skriver den inom 10 sekunder.
     $lnk = (New-Object -ComObject WScript.Shell).CreateShortcut($GenvagMinTidWebb)
     $lnk.TargetPath  = $MinTidFil
+    $lnk.IconLocation = "$ikonMinTid,0"
     $lnk.Description = 'Se hur mycket tid du har kvar (i webbläsaren)'
     $lnk.Save()
 
@@ -2183,151 +2415,340 @@ $Script:TjanstVersion = [string]$ping.Version
 if (-not (Logga-In)) { exit }
 
 # ---- Fönster ----
+# Helskärm med sidomeny till vänster, kontorad överst och en sida i taget i mitten.
 $form = New-Object Windows.Forms.Form
-$form.Text = "AppLimit - föräldrakontroll ($env:COMPUTERNAME)"
-$form.ClientSize = New-Object Drawing.Size(760, 590)
+$form.Text = "AppLimit - familjens skärmtid ($env:COMPUTERNAME)"
+$form.Icon = Ny-Ikon 'admin'
 $form.StartPosition = 'CenterScreen'
-$form.FormBorderStyle = 'FixedSingle'
-$form.MaximizeBox = $false
-$form.Font = New-Object Drawing.Font('Segoe UI', 9)
+$form.Size = New-Object Drawing.Size(1200, 800)
+$form.MinimumSize = New-Object Drawing.Size(1000, 680)
+$form.WindowState = 'Maximized'
+$form.BackColor = Farg $Tema.Bakgrund
+$form.Font = Typsnitt 10.5
 
-$lblKonto  = Ny Label     12  14 150  20 'Konto som begränsas:'
-$cmbKonto  = Ny ComboBox 165  10 180  24
-$cmbKonto.DropDownStyle = 'DropDownList'
-$lblTyp    = Ny Label    360  14 220  20 'Kontotyp:'
-$btnTyp    = Ny Button   600   9 150  27 'Gör till standardkonto'
-$lblTjanst = Ny Label     12  50 390  30 'AppLimit-tjänsten:'
-$btnInst   = Ny Button   410  45 165  27 'Installera / uppdatera'
-$btnAvinst = Ny Button   585  45 165  27 'Avinstallera'
-$form.Controls.AddRange(@($lblKonto, $cmbKonto, $lblTyp, $btnTyp, $lblTjanst, $btnInst, $btnAvinst))
+# --- Sidomeny ---
+$sido = New-Object Windows.Forms.Panel
+$sido.Dock = 'Left'; $sido.Width = 260
+$sido.BackColor = Farg $Tema.Meny
+$sido.Padding = New-Object Windows.Forms.Padding(0, 0, 0, 16)
 
-$tabs = Ny TabControl 10 85 740 495
-$form.Controls.Add($tabs)
-$tab1 = New-Object Windows.Forms.TabPage 'Inloggningstider'
-$tab2 = New-Object Windows.Forms.TabPage 'Programgränser och pauser'
-$tab3 = New-Object Windows.Forms.TabPage 'Status idag'
-$tab4 = New-Object Windows.Forms.TabPage 'Lösenord och webbåtkomst'
-$tabs.TabPages.AddRange(@($tab1, $tab2, $tab3, $tab4))
+$logga = New-Object Windows.Forms.Panel
+$logga.Dock = 'Top'; $logga.Height = 110
+$picLogga = New-Object Windows.Forms.PictureBox
+$picLogga.Image = Rita-Ikon 56 'admin'
+$picLogga.Size = New-Object Drawing.Size(56, 56); $picLogga.Location = New-Object Drawing.Point(22, 28)
+$lblApp = New-Object Windows.Forms.Label
+$lblApp.Text = 'AppLimit'; $lblApp.Font = Typsnitt 18 -Fet; $lblApp.ForeColor = [Drawing.Color]::White
+$lblApp.AutoSize = $true; $lblApp.Location = New-Object Drawing.Point(88, 26)
+$lblSlogan = New-Object Windows.Forms.Label
+$lblSlogan.Text = 'Familjens skärmtid'; $lblSlogan.Font = Typsnitt 10; $lblSlogan.ForeColor = Farg $Tema.MenyDim
+$lblSlogan.AutoSize = $true; $lblSlogan.Location = New-Object Drawing.Point(91, 60)
+$logga.Controls.AddRange(@($picLogga, $lblApp, $lblSlogan))
 
-# --- Flik 1: Inloggningstider ---
-$lbl1     = Ny Label    10  12 400  20 'Nuvarande tillåtna inloggningstider:'
-$txtTider = Ny TextBox  10  35 710 175
-$txtTider.Multiline = $true; $txtTider.ReadOnly = $true
-$txtTider.Font = New-Object Drawing.Font('Consolas', 10)
-$lbl2     = Ny Label    10 232 210  20 'Tillåt inloggning varje dag från kl.'
-$numFran  = Ny NumericUpDown 222 229 55 24
-$numFran.Minimum = 0;  $numFran.Maximum = 23; $numFran.Value = 7
-$lbl3     = Ny Label   285 232  35  20 'till'
-$numTill  = Ny NumericUpDown 320 229 55 24
-$numTill.Minimum = 1;  $numTill.Maximum = 24; $numTill.Value = 19
-$btnSparaTider = Ny Button 10 270 230 32 'Spara tider (alla dagar)'
-$btnAllaTider  = Ny Button 250 270 230 32 'Ta bort begränsningen'
-$lblNot1  = Ny Label    10 320 710 80 ("Den som redan är inloggad när tiden går ut loggas inte ut automatiskt.`r`n`r`n" +
-            "Windows sparar tiderna i UTC, så de förskjuts en timme vid sommar-/vintertid. " +
-            "Tryck 'Spara tider' igen efter tidsomställningen.")
-$tab1.Controls.AddRange(@($lbl1, $txtTider, $lbl2, $numFran, $lbl3, $numTill, $btnSparaTider, $btnAllaTider, $lblNot1))
+# Längst ner i menyn: tjänstens status och installera/avinstallera
+$menyFot = New-Object Windows.Forms.Panel
+$menyFot.Dock = 'Bottom'; $menyFot.Height = 150
+$menyFot.Padding = New-Object Windows.Forms.Padding(22, 0, 16, 0)
+$lblTjanst = New-Object Windows.Forms.Label
+$lblTjanst.Dock = 'Top'; $lblTjanst.Height = 56
+$lblTjanst.Font = Typsnitt 9.5; $lblTjanst.ForeColor = Farg $Tema.MenyText
+$lblTjanst.Text = 'AppLimit-tjänsten: ...'
+function Meny-Knapp([string]$text) {
+    $b = New-Object Windows.Forms.Button
+    $b.Text = $text; $b.Dock = 'Top'; $b.Height = 38
+    $b.FlatStyle = 'Flat'; $b.FlatAppearance.BorderSize = 1
+    $b.FlatAppearance.BorderColor = Farg $Tema.MenyAktiv
+    $b.FlatAppearance.MouseOverBackColor = Farg $Tema.MenyAktiv
+    $b.BackColor = Farg $Tema.Meny; $b.ForeColor = Farg $Tema.MenyText
+    $b.Font = Typsnitt 9.5; $b.Cursor = [Windows.Forms.Cursors]::Hand
+    $b.UseVisualStyleBackColor = $false
+    return $b
+}
+$btnAvinst = Meny-Knapp 'Avinstallera...'
+$mellan = New-Object Windows.Forms.Panel; $mellan.Dock = 'Top'; $mellan.Height = 8
+$btnInst = Meny-Knapp 'Installera / uppdatera'
+# Dock Top: den som läggs till sist hamnar överst
+$menyFot.Controls.AddRange(@($btnAvinst, $mellan, $btnInst, $lblTjanst))
 
-# --- Flik 2: Programgränser och pauser ---
-$grid = Ny DataGridView 10 10 710 255
+# Menyval
+$menyLista = New-Object Windows.Forms.FlowLayoutPanel
+$menyLista.Dock = 'Fill'; $menyLista.FlowDirection = 'TopDown'; $menyLista.WrapContents = $false
+$menyLista.Padding = New-Object Windows.Forms.Padding(0, 10, 0, 0)
+$Script:MenyKnappar = @{}
+foreach ($val in @(
+        @{ Id = 'status'; Text = 'Status idag' },
+        @{ Id = 'granser'; Text = 'Speltid och program' },
+        @{ Id = 'tider'; Text = 'Inloggningstider' },
+        @{ Id = 'webb'; Text = 'Lösenord och webb' })) {
+    $b = New-Object Windows.Forms.Button
+    $b.Text = '      ' + $val.Text
+    $b.Tag = $val.Id
+    $b.TextAlign = 'MiddleLeft'
+    $b.Size = New-Object Drawing.Size(260, 52)
+    $b.Margin = New-Object Windows.Forms.Padding(0, 0, 0, 2)
+    $b.FlatStyle = 'Flat'; $b.FlatAppearance.BorderSize = 0
+    $b.FlatAppearance.MouseOverBackColor = Farg $Tema.MenyAktiv
+    $b.BackColor = Farg $Tema.Meny; $b.ForeColor = Farg $Tema.MenyText
+    $b.Font = Typsnitt 12; $b.Cursor = [Windows.Forms.Cursors]::Hand
+    $b.UseVisualStyleBackColor = $false
+    $b.Add_Click({ Visa-Sida ([string]$this.Tag) })
+    # Färgad markering till vänster om det valda menyvalet
+    $b.Add_Paint({
+        if ($Script:Sida -eq [string]$this.Tag) {
+            $_.Graphics.FillRectangle((New-Object Drawing.SolidBrush((Farg $Tema.Accent))), 0, 8, 5, $this.Height - 16)
+        }
+    })
+    $Script:MenyKnappar[$val.Id] = $b
+    [void]$menyLista.Controls.Add($b)
+}
+# Fill först, sedan Bottom och Top (dockning sker i omvänd ordning)
+$sido.Controls.AddRange(@($menyLista, $menyFot, $logga))
+
+# --- Kontoraden överst ---
+$topp = New-Object Windows.Forms.Panel
+$topp.Dock = 'Top'; $topp.Height = 78
+$topp.BackColor = Farg $Tema.Yta
+$topp.Padding = New-Object Windows.Forms.Padding(28, 14, 28, 10)
+$topp.Add_Paint({ $_.Graphics.DrawLine((New-Object Drawing.Pen((Farg $Tema.Linje))), 0, $this.Height - 1, $this.Width, $this.Height - 1) })
+$toppRad = Ny-Rad
+$toppRad.Dock = 'Fill'
+$lblKonto = Ny-Etikett 'Barnets konto:' 11 -Dim
+$lblKonto.Margin = New-Object Windows.Forms.Padding(0, 14, 8, 0)
+$cmbKonto = New-Object Windows.Forms.ComboBox
+$cmbKonto.DropDownStyle = 'DropDownList'; $cmbKonto.Font = Typsnitt 13 -Fet; $cmbKonto.Width = 230
+$cmbKonto.Margin = New-Object Windows.Forms.Padding(0, 7, 18, 0)
+$lblTyp = New-Object Windows.Forms.Label
+$lblTyp.AutoSize = $true; $lblTyp.Font = Typsnitt 10 -Fet
+$lblTyp.Padding = New-Object Windows.Forms.Padding(10, 5, 10, 5)
+$lblTyp.Margin = New-Object Windows.Forms.Padding(0, 10, 12, 0)
+$lblTyp.Text = 'Standardkonto'
+$btnTyp = Ny-Knapp 'Gör till standardkonto' -Sekundar -Liten
+$btnTyp.Margin = New-Object Windows.Forms.Padding(0, 6, 0, 0)
+$toppRad.Controls.AddRange(@($lblKonto, $cmbKonto, $lblTyp, $btnTyp))
+$topp.Controls.Add($toppRad)
+
+# --- Innehåll: en panel per sida ---
+$innehall = New-Object Windows.Forms.Panel
+$innehall.Dock = 'Fill'
+$innehall.Padding = New-Object Windows.Forms.Padding(28, 20, 28, 24)
+
+# Rubrik överst på en sida
+function Sid-Rubrik([string]$rubrik, [string]$under) {
+    $p = New-Object Windows.Forms.Panel
+    $p.Dock = 'Top'; $p.Height = 74
+    $l1 = Ny-Etikett $rubrik 20 -Fet; $l1.Location = New-Object Drawing.Point(0, 0)
+    $l2 = Ny-Etikett $under 11 -Dim;  $l2.Location = New-Object Drawing.Point(2, 42)
+    $p.Controls.AddRange(@($l1, $l2))
+    return $p
+}
+# Luft mellan delar som dockas
+function Luft([int]$hojd = 14, [string]$dock = 'Top') { $p = New-Object Windows.Forms.Panel; $p.Dock = $dock; $p.Height = $hojd; return $p }
+
+$Sidor = @{}
+foreach ($id in 'status', 'granser', 'tider', 'webb') {
+    $p = New-Object Windows.Forms.Panel
+    $p.Dock = 'Fill'; $p.Visible = $false
+    $Sidor[$id] = $p
+    $innehall.Controls.Add($p)
+}
+
+# --- Sida: Status idag ---
+$gridS = New-Object Windows.Forms.DataGridView
+Stil-Grid $gridS
+$gridS.Dock = 'Fill'
+$gridS.ReadOnly = $true; $gridS.AllowUserToAddRows = $false; $gridS.AllowUserToDeleteRows = $false
+$gridS.AllowUserToResizeRows = $false
+$gridS.SelectionMode = 'FullRowSelect'; $gridS.MultiSelect = $false
+$gridS.AutoSizeColumnsMode = 'Fill'
+foreach ($c in 'Program', 'Använt (min)', 'Gräns (min)', 'Kvar (min)', 'Paus') { $gridS.Columns.Add($c, $c) | Out-Null }
+$gridS.Columns[0].FillWeight = 180
+$kortS = Ny-Kort 0; $kortS.Dock = 'Fill'; $kortS.Controls.Add($gridS)
+
+# Stor ruta med den totala tiden (visas när en totaltid är inställd)
+$kortTot = Ny-Kort 18; $kortTot.Dock = 'Top'; $kortTot.Height = 96
+$kortTot.BackColor = Farg $Tema.PrimarLjus
+$lblTotRubrik = Ny-Etikett 'Speltid kvar idag, alla program tillsammans' 11 -Dim
+$lblTotRubrik.Location = New-Object Drawing.Point(20, 12)
+$lblTotalKvar = Ny-Etikett '' 22 -Fet
+$lblTotalKvar.Location = New-Object Drawing.Point(18, 38)
+$kortTot.Controls.AddRange(@($lblTotRubrik, $lblTotalKvar))
+$luftTot = Luft 16
+
+$radS = Ny-Rad; $radS.Dock = 'Bottom'; $radS.Padding = New-Object Windows.Forms.Padding(0, 14, 0, 0)
+$btn15   = Ny-Knapp '+15 min'
+$btn30   = Ny-Knapp '+30 min'
+$btnNoll = Ny-Knapp 'Nollställ markerad' -Sekundar
+$btnPaus = Ny-Knapp 'Avbryt paus' -Sekundar
+$btnLogg = Ny-Knapp 'Visa logg' -Sekundar
+$lblNot3 = Ny-Etikett "Markera en rad först. Extra tid gäller bara idag. Markera 'Alla program (totalt)' för att ge tid till allt på en gång." 10 -Dim -bredd 900
+$lblNot3.Margin = New-Object Windows.Forms.Padding(0, 10, 0, 0)
+$radS.Controls.AddRange(@($btn15, $btn30, $btnNoll, $btnPaus, $btnLogg))
+$radS.SetFlowBreak($btnLogg, $true)
+$radS.Controls.Add($lblNot3)
+$Sidor.status.Controls.AddRange(@($kortS, $radS, $luftTot, $kortTot,
+    (Sid-Rubrik 'Status idag' 'Hur mycket tid som är använd och kvar just nu. Uppdateras var 5:e sekund.')))
+
+# --- Sida: Speltid och program ---
+# Den totala tiden först - det är oftast det enda man behöver ställa in
+$kortTotal = Ny-Kort 20; $kortTotal.Dock = 'Top'; $kortTotal.Height = 128
+$radTotal = Ny-Rad; $radTotal.Dock = 'Fill'
+$lblTotal = Ny-Etikett 'Total speltid per dag' 14 -Fet
+$radTotal.Controls.Add($lblTotal); $radTotal.SetFlowBreak($lblTotal, $true)
+$numTimmar = New-Object Windows.Forms.NumericUpDown
+$numTimmar.Minimum = 0; $numTimmar.Maximum = 24; $numTimmar.Width = 70; Stil-Tal $numTimmar 16
+$lblTim    = Ny-Etikett 'tim' 13
+$numMin    = New-Object Windows.Forms.NumericUpDown
+$numMin.Minimum = 0; $numMin.Maximum = 59; $numMin.Increment = 5; $numMin.Width = 70; Stil-Tal $numMin 16
+$lblMin    = Ny-Etikett 'min' 13
+$lblMin.Margin = New-Object Windows.Forms.Padding(3, 10, 24, 3)
+$lblTotInfo = Ny-Etikett "Alla program i listan delar på tiden. 0 tim 0 min = ingen totalgräns." 10.5 -Dim
+$lblTotInfo.Margin = New-Object Windows.Forms.Padding(0, 14, 0, 0)
+$radTotal.Controls.AddRange(@($numTimmar, $lblTim, $numMin, $lblMin, $lblTotInfo))
+$kortTotal.Controls.Add($radTotal)
+
+$grid = New-Object Windows.Forms.DataGridView
+Stil-Grid $grid
+$grid.Dock = 'Fill'
 $grid.AllowUserToAddRows = $true
-$grid.RowHeadersWidth = 25
-$grid.BackgroundColor = [Drawing.SystemColors]::Window
+$grid.AllowUserToResizeRows = $false
+$grid.RowHeadersVisible = $true; $grid.RowHeadersWidth = 28
+$grid.RowHeadersDefaultCellStyle.BackColor = Farg $Tema.Yta
 $colAktiv = New-Object Windows.Forms.DataGridViewCheckBoxColumn
-$colAktiv.Name = 'Aktiv'; $colAktiv.HeaderText = 'På'; $colAktiv.Width = 35
+$colAktiv.Name = 'Aktiv'; $colAktiv.HeaderText = 'På'; $colAktiv.Width = 50
 $grid.Columns.Add($colAktiv) | Out-Null
 $grid.Columns.Add('Namn', 'Namn') | Out-Null
 $grid.Columns.Add('Processer', 'Processnamn (utan .exe)') | Out-Null
 $grid.Columns.Add('Minuter', 'Egen gräns (min/dag)') | Out-Null
 $grid.Columns.Add('PausEfter', 'Paus efter (min)') | Out-Null
 $grid.Columns.Add('PausLangd', 'Pausens längd (min)') | Out-Null
-$grid.Columns['Namn'].Width = 110
+$grid.Columns['Namn'].Width = 200
 $grid.Columns['Processer'].AutoSizeMode = 'Fill'
-$grid.Columns['Minuter'].Width = 125
-$grid.Columns['PausEfter'].Width = 95
-$grid.Columns['PausLangd'].Width = 115
+foreach ($c in 'Minuter', 'PausEfter', 'PausLangd') { $grid.Columns[$c].Width = 170 }
+$kortGr = Ny-Kort 0; $kortGr.Dock = 'Fill'; $kortGr.Controls.Add($grid)
 
-$btnValj   = Ny Button  10 273 240 30 'Lägg till från körande program...'
-$btnTaBort = Ny Button 260 273 130 30 'Ta bort markerad'
-# Total tid för alla program tillsammans
-$lblTotal  = Ny Label   10 318 270  20 'Total tid per dag, alla program tillsammans:'
-$lblTotal.Font = New-Object Drawing.Font('Segoe UI', 9, [Drawing.FontStyle]::Bold)
-$numTimmar = Ny NumericUpDown 285 315 50 24
-$numTimmar.Minimum = 0; $numTimmar.Maximum = 24
-$lblTim    = Ny Label  338 318  28  20 'tim'
-$numMin    = Ny NumericUpDown 370 315 50 24
-$numMin.Minimum = 0; $numMin.Maximum = 59; $numMin.Increment = 5
-$lblMin    = Ny Label  423 318  30  20 'min'
-$lblTotInfo = Ny Label 458 318 262  20 '(0 tim 0 min = ingen totalgräns)'
-$lblTotInfo.ForeColor = [Drawing.Color]::Gray
-$lbl4      = Ny Label   10 355 230  20 'Varna så här många minuter innan:'
-$numVarna  = Ny NumericUpDown 245 352 55 24
-$numVarna.Minimum = 0; $numVarna.Maximum = 60; $numVarna.Value = 5
-$btnSparaGr = Ny Button 10 390 230 32 'Spara programgränser'
-$lblNot2   = Ny Label  320 352 400 110 ("Lämna 'Egen gräns' tom så räknas programmet bara mot den totala tiden. " +
-             "Fyller du i både och gäller den som tar slut först.`r`n`r`n" +
-             "Paus efter 60 och Pausens längd 15 = efter en timmes spelande stängs programmet i 15 minuter. 0 = ingen paus.`r`n" +
-             "Processnamn: Aktivitetshanteraren > Information.")
-$tab2.Controls.AddRange(@($grid, $btnValj, $btnTaBort, $lblTotal, $numTimmar, $lblTim, $numMin, $lblMin, $lblTotInfo,
-                          $lbl4, $numVarna, $btnSparaGr, $lblNot2))
+$radGr = Ny-Rad; $radGr.Dock = 'Bottom'; $radGr.Padding = New-Object Windows.Forms.Padding(0, 14, 0, 0)
+$btnValj   = Ny-Knapp 'Lägg till från körande program...' -Sekundar
+$btnTaBort = Ny-Knapp 'Ta bort markerad' -Sekundar
+$lbl4      = Ny-Etikett 'Varna så här många minuter innan:' 10.5
+$lbl4.Margin = New-Object Windows.Forms.Padding(16, 12, 6, 0)
+$numVarna  = New-Object Windows.Forms.NumericUpDown
+$numVarna.Minimum = 0; $numVarna.Maximum = 60; $numVarna.Value = 5; $numVarna.Width = 60; Stil-Tal $numVarna 11
+$numVarna.Margin = New-Object Windows.Forms.Padding(0, 9, 24, 0)
+$btnSparaGr = Ny-Knapp 'Spara'
+$btnSparaGr.MinimumSize = New-Object Drawing.Size(130, 0)
+$lblNot2   = Ny-Etikett ("Lämna 'Egen gräns' tom så räknas programmet bara mot den totala tiden. Fyller du i både och gäller den som tar slut först. " +
+             "Paus efter 60 och Pausens längd 15 = efter en timmes spelande stängs programmet i 15 minuter. Processnamn: Aktivitetshanteraren > Information.") 10 -Dim -bredd 1100
+$lblNot2.Margin = New-Object Windows.Forms.Padding(0, 10, 0, 0)
+$radGr.Controls.AddRange(@($btnValj, $btnTaBort, $lbl4, $numVarna, $btnSparaGr))
+$radGr.SetFlowBreak($btnSparaGr, $true)
+$radGr.Controls.Add($lblNot2)
+$Sidor.granser.Controls.AddRange(@($kortGr, $radGr, (Luft 16), $kortTotal,
+    (Sid-Rubrik 'Speltid och program' 'Hur länge spel och program får användas varje dag, och när det blir paus.')))
 
-# --- Flik 3: Status idag ---
-$gridS = Ny DataGridView 10 10 710 290
-$gridS.ReadOnly = $true
-$gridS.AllowUserToAddRows = $false
-$gridS.AllowUserToDeleteRows = $false
-$gridS.RowHeadersVisible = $false
-$gridS.SelectionMode = 'FullRowSelect'
-$gridS.MultiSelect = $false
-$gridS.AutoSizeColumnsMode = 'Fill'
-$gridS.BackgroundColor = [Drawing.SystemColors]::Window
-foreach ($c in 'Program', 'Använt (min)', 'Gräns (min)', 'Kvar (min)', 'Paus') { $gridS.Columns.Add($c, $c) | Out-Null }
+# --- Sida: Inloggningstider ---
+$txtTider = New-Object Windows.Forms.TextBox
+$txtTider.Multiline = $true; $txtTider.ReadOnly = $true; $txtTider.BorderStyle = 'None'
+$txtTider.Dock = 'Fill'; $txtTider.BackColor = Farg $Tema.Yta
+$txtTider.Font = New-Object Drawing.Font('Consolas', 13)
+$kortT = Ny-Kort 24; $kortT.Dock = 'Fill'; $kortT.Controls.Add($txtTider)
 
-$btn15    = Ny Button  10 310 100 30 '+15 min'
-$btn30    = Ny Button 120 310 100 30 '+30 min'
-$btnNoll  = Ny Button 230 310 150 30 'Nollställ markerad'
-$btnPaus  = Ny Button 390 310 120 30 'Avbryt paus'
-$btnLogg  = Ny Button 520 310 120 30 'Visa logg'
-$lblNot3  = Ny Label   10 355 710 40 ("Listan uppdateras var 5:e sekund. Extra tid gäller bara idag. " +
-            "Genvägen 'Min tid' på allas skrivbord visar återstående tid utan lösenord.")
-$tab3.Controls.AddRange(@($gridS, $btn15, $btn30, $btnNoll, $btnPaus, $btnLogg, $lblNot3))
+$radT = Ny-Rad; $radT.Dock = 'Bottom'; $radT.Padding = New-Object Windows.Forms.Padding(0, 16, 0, 0)
+$lbl2    = Ny-Etikett 'Tillåt inloggning varje dag från kl.' 11
+$numFran = New-Object Windows.Forms.NumericUpDown
+$numFran.Minimum = 0; $numFran.Maximum = 23; $numFran.Value = 7; $numFran.Width = 64; Stil-Tal $numFran 13
+$lbl3    = Ny-Etikett 'till kl.' 11
+$numTill = New-Object Windows.Forms.NumericUpDown
+$numTill.Minimum = 1; $numTill.Maximum = 24; $numTill.Value = 19; $numTill.Width = 64; Stil-Tal $numTill 13
+$numTill.Margin = New-Object Windows.Forms.Padding(0, 6, 24, 3)
+$btnSparaTider = Ny-Knapp 'Spara tider (alla dagar)'
+$btnAllaTider  = Ny-Knapp 'Ta bort begränsningen' -Sekundar
+$lblNot1 = Ny-Etikett ("Den som redan är inloggad när tiden går ut loggas inte ut automatiskt. Windows sparar tiderna i UTC, " +
+           "så de förskjuts en timme vid sommar-/vintertid - tryck 'Spara tider' igen efter tidsomställningen.") 10 -Dim -bredd 1000
+$lblNot1.Margin = New-Object Windows.Forms.Padding(0, 10, 0, 0)
+$radT.Controls.AddRange(@($lbl2, $numFran, $lbl3, $numTill, $btnSparaTider, $btnAllaTider))
+$radT.SetFlowBreak($btnAllaTider, $true)
+$radT.Controls.Add($lblNot1)
+$Sidor.tider.Controls.AddRange(@($kortT, $radT,
+    (Sid-Rubrik 'Inloggningstider' 'Vilka klockslag barnets konto får logga in på datorn.')))
 
-# --- Flik 4: Lösenord och webbåtkomst ---
-$lblLRubrik = Ny Label   10  10 710  22 'Adminlösenord'
-$lblLRubrik.Font = New-Object Drawing.Font('Segoe UI', 10, [Drawing.FontStyle]::Bold)
-$lblLInfo  = Ny Label    10  34 710  20 'Lösenordet behövs för att öppna inställningarna och för webbåtkomsten. Det är inte ditt Windows-lösenord.'
-$lblL0     = Ny Label    10  63 140  20 'Nuvarande lösenord:'
-$txtL0     = Ny TextBox 155  60 200  24
-$txtL0.UseSystemPasswordChar = $true
-$lblL1     = Ny Label    10  93 140  20 'Nytt lösenord:'
-$txtL1     = Ny TextBox 155  90 200  24
-$txtL1.UseSystemPasswordChar = $true
-$lblL2     = Ny Label    10 123 140  20 'Upprepa nytt lösenord:'
-$txtL2     = Ny TextBox 155 120 200  24
-$txtL2.UseSystemPasswordChar = $true
-$btnLosen  = Ny Button  365 118 150  28 'Byt lösenord'
+# --- Sida: Lösenord och webb ---
+$webbLista = Ny-Rad -Uppifran
+$webbLista.Dock = 'Fill'; $webbLista.AutoSize = $false; $webbLista.AutoScroll = $true
 
-$lblWebb   = Ny Label    10 165 710  22 'Webbåtkomst:'
-$lblWebb.Font = New-Object Drawing.Font('Segoe UI', 10, [Drawing.FontStyle]::Bold)
-$lblWInfo  = Ny Label    10 189 710  20 'Ändra inställningarna från en annan dator eller mobil på samma nätverk, via webbläsaren och med samma lösenord.'
-$lblPort   = Ny Label    10 218 130  20 'Port:'
-$numPort   = Ny NumericUpDown 155 215 80 24
-$numPort.Minimum = 1024; $numPort.Maximum = 65535; $numPort.Value = $StandardPort
-$btnWebbPa = Ny Button   10 248 230  30 'Slå på webbåtkomst'
-$btnWebbAv = Ny Button  250 248 230  30 'Stäng av webbåtkomst'
-$lblAdr    = Ny Label    10 288 710  20 'Öppna någon av de här adresserna i webbläsaren på den andra datorn eller mobilen:'
-$txtAdr    = Ny TextBox  10 310 710  56
+$kortL = Ny-Kort 22; $kortL.AutoSize = $true; $kortL.AutoSizeMode = 'GrowAndShrink'
+$kortL.Margin = New-Object Windows.Forms.Padding(0, 0, 0, 18)
+$kortL.MinimumSize = New-Object Drawing.Size(860, 0)
+$innerL = Ny-Rad -Uppifran
+$innerL.Location = New-Object Drawing.Point(22, 18)
+$lblLRubrik = Ny-Etikett 'Adminlösenord' 14 -Fet
+$lblLInfo   = Ny-Etikett 'Behövs för att öppna inställningarna och för webbåtkomsten. Det är inte ditt Windows-lösenord.' 10.5 -Dim -bredd 760
+$tabL = New-Object Windows.Forms.TableLayoutPanel
+$tabL.AutoSize = $true; $tabL.ColumnCount = 2; $tabL.RowCount = 3
+$tabL.Margin = New-Object Windows.Forms.Padding(0, 12, 0, 0)
+function Losen-Ruta { $t = New-Object Windows.Forms.TextBox; $t.UseSystemPasswordChar = $true; $t.Width = 280; $t.Font = Typsnitt 12; $t.Margin = New-Object Windows.Forms.Padding(0, 4, 0, 4); return $t }
+$txtL0 = Losen-Ruta; $txtL1 = Losen-Ruta; $txtL2 = Losen-Ruta
+$i = 0
+foreach ($par in @(@('Nuvarande lösenord', $txtL0), @('Nytt lösenord', $txtL1), @('Upprepa nytt lösenord', $txtL2))) {
+    $l = Ny-Etikett $par[0] 11; $l.Margin = New-Object Windows.Forms.Padding(0, 8, 16, 0)
+    $tabL.Controls.Add($l, 0, $i); $tabL.Controls.Add($par[1], 1, $i); $i++
+}
+$btnLosen = Ny-Knapp 'Byt lösenord'
+$btnLosen.Margin = New-Object Windows.Forms.Padding(0, 14, 0, 0)
+$innerL.Controls.AddRange(@($lblLRubrik, $lblLInfo, $tabL, $btnLosen))
+$kortL.Controls.Add($innerL)
+
+$kortW = Ny-Kort 22; $kortW.AutoSize = $true; $kortW.AutoSizeMode = 'GrowAndShrink'
+$kortW.MinimumSize = New-Object Drawing.Size(860, 0)
+$kortW.Margin = New-Object Windows.Forms.Padding(0, 0, 0, 18)
+$innerW = Ny-Rad -Uppifran
+$innerW.Location = New-Object Drawing.Point(22, 18)
+$lblWebb = Ny-Etikett 'Webbåtkomst' 14 -Fet
+$lblWInfo = Ny-Etikett 'Ändra inställningarna från en annan dator eller mobil på samma nätverk, via webbläsaren och med samma lösenord.' 10.5 -Dim -bredd 760
+$radPort = Ny-Rad
+$radPort.Margin = New-Object Windows.Forms.Padding(0, 10, 0, 0)
+$lblPort = Ny-Etikett 'Port:' 11
+$numPort = New-Object Windows.Forms.NumericUpDown
+$numPort.Minimum = 1024; $numPort.Maximum = 65535; $numPort.Value = $StandardPort; $numPort.Width = 100; Stil-Tal $numPort 12
+$numPort.Margin = New-Object Windows.Forms.Padding(0, 6, 18, 0)
+$btnWebbPa = Ny-Knapp 'Slå på webbåtkomst'
+$btnWebbAv = Ny-Knapp 'Stäng av webbåtkomst' -Sekundar
+$radPort.Controls.AddRange(@($lblPort, $numPort, $btnWebbPa, $btnWebbAv))
+$lblAdr = Ny-Etikett 'Öppna någon av de här adresserna i webbläsaren på den andra datorn eller mobilen:' 10.5
+$lblAdr.Margin = New-Object Windows.Forms.Padding(0, 14, 0, 4)
+$txtAdr = New-Object Windows.Forms.TextBox
 $txtAdr.Multiline = $true; $txtAdr.ReadOnly = $true; $txtAdr.ScrollBars = 'Vertical'
-$txtAdr.Font = New-Object Drawing.Font('Consolas', 10)
-$lblPublik = Ny Label    10 370 710  34 ''
-$lblPublik.ForeColor = [Drawing.Color]::DarkRed
-$lblNot4   = Ny Label    10 405 710  58 ("Första gången varnar webbläsaren för att anslutningen inte är privat. Det är väntat: AppLimit " +
-             "skapar ett eget certifikat. Välj 'Avancerat' och fortsätt till sidan. Bara datorer på samma nätverk kommer åt sidan, " +
-             "och bara när nätverket är inställt som Privat i Windows. Fem felaktiga lösenord i rad spärrar inloggningen en stund.")
-$tab4.Controls.AddRange(@($lblLRubrik, $lblLInfo, $lblL0, $txtL0, $lblL1, $txtL1, $lblL2, $txtL2, $btnLosen,
-                          $lblWebb, $lblWInfo, $lblPort, $numPort, $btnWebbPa, $btnWebbAv, $lblAdr, $txtAdr, $lblPublik, $lblNot4))
+$txtAdr.Size = New-Object Drawing.Size(760, 90); $txtAdr.BackColor = Farg '#FCFAF6'
+$txtAdr.Font = New-Object Drawing.Font('Consolas', 11.5)
+$lblPublik = Ny-Etikett '' 10.5 -bredd 760
+$lblPublik.ForeColor = Farg $Tema.Fel
+$lblNot4 = Ny-Etikett ("Första gången varnar webbläsaren för att anslutningen inte är privat. Det är väntat: AppLimit skapar ett eget certifikat. " +
+           "Välj 'Avancerat' och fortsätt till sidan. Bara datorer på samma nätverk kommer åt sidan, och bara när nätverket är inställt som " +
+           "Privat i Windows. Fem felaktiga lösenord i rad spärrar inloggningen en stund.") 10 -Dim -bredd 760
+$innerW.Controls.AddRange(@($lblWebb, $lblWInfo, $radPort, $lblAdr, $txtAdr, $lblPublik, $lblNot4))
+$kortW.Controls.Add($innerW)
+$webbLista.Controls.AddRange(@($kortL, $kortW))
+$Sidor.webb.Controls.AddRange(@($webbLista,
+    (Sid-Rubrik 'Lösenord och webb' 'Adminlösenordet och åtkomst från andra datorer på hemnätverket.')))
+
+# Fill först, sedan Top och Left (dockning sker i omvänd ordning)
+$form.Controls.AddRange(@($innehall, $topp, $sido))
+
+$Script:Sida = ''
+function Visa-Sida([string]$id) {
+    $Script:Sida = $id
+    foreach ($k in $Sidor.Keys) { $Sidor[$k].Visible = ($k -eq $id) }
+    foreach ($k in $Script:MenyKnappar.Keys) {
+        $b = $Script:MenyKnappar[$k]
+        $b.BackColor = Farg $(if ($k -eq $id) { $Tema.MenyAktiv } else { $Tema.Meny })
+        $b.Font = Typsnitt 12 -Fet:($k -eq $id)
+        $b.Invalidate()
+    }
+    if ($id -eq 'webb' -and $form.Visible) { Atgard { Uppdatera-Webb -Allt } }
+}
 
 # ---- Uppdateringsfunktioner ----
-$Farger = @{ ok = [Drawing.Color]::DarkGreen; varning = [Drawing.Color]::DarkOrange; fel = [Drawing.Color]::DarkRed }
+# Statusfärger på den mörka sidomenyn
+$Farger = @{ ok = Farg '#8EE3C8'; varning = Farg '#F6C177'; fel = Farg '#FF9B9B' }
 $Script:Data = $null
 $Script:SenasteTjanst = $null
 $Script:Fyller = $false
@@ -2357,11 +2778,12 @@ function Uppdatera-Konto {
     if (-not $d) { return }
     $txtTider.Text = [string]$d.Inloggningstider
     $txtTider.SelectionLength = 0
+    # Bricka: rött för administratör (barnet kan stänga av allt), grönt för standardkonto
     if ($d.Admin) {
-        $lblTyp.Text = 'Kontotyp: Administratör'; $lblTyp.ForeColor = [Drawing.Color]::DarkRed
+        $lblTyp.Text = 'Administratör'; $lblTyp.ForeColor = Farg $Tema.Fel; $lblTyp.BackColor = Farg $Tema.FelLjus
         $btnTyp.Text = 'Gör till standardkonto'
     } else {
-        $lblTyp.Text = 'Kontotyp: Standardkonto'; $lblTyp.ForeColor = [Drawing.Color]::DarkGreen
+        $lblTyp.Text = 'Standardkonto'; $lblTyp.ForeColor = Farg $Tema.PrimarMork; $lblTyp.BackColor = Farg $Tema.PrimarLjus
         $btnTyp.Text = 'Gör till administratör'
     }
 }
@@ -2385,10 +2807,19 @@ function Visa-Status($rader, $total) {
     $markerad = $null
     if ($gridS.SelectedRows.Count) { $markerad = [string]$gridS.SelectedRows[0].Cells[0].Value }
     $gridS.Rows.Clear()
+    # Stora rutan överst med den totala tiden
+    $kortTot.Visible = [bool]$total; $luftTot.Visible = [bool]$total
     if ($total) {
+        if ($total.KvarMin -le 0) {
+            $lblTotalKvar.Text = 'Slut för idag'; $lblTotalKvar.ForeColor = Farg $Tema.Fel; $kortTot.BackColor = Farg $Tema.FelLjus
+        } else {
+            $lblTotalKvar.Text = "$(Tid-Text $total.KvarMin) kvar  ·  $(Tid-Text $total.AnvantMin) använt av $(Tid-Text $total.GransMin)"
+            $lblTotalKvar.ForeColor = Farg $(if ($total.KvarMin -le 15) { $Tema.Varning } else { $Tema.PrimarMork })
+            $kortTot.BackColor = Farg $(if ($total.KvarMin -le 15) { $Tema.VarningLjus } else { $Tema.PrimarLjus })
+        }
         $i = $gridS.Rows.Add($TotalRad, $total.AnvantMin, $total.GransMin, $total.KvarMin, '')
-        $gridS.Rows[$i].DefaultCellStyle.Font = New-Object Drawing.Font('Segoe UI', 9, [Drawing.FontStyle]::Bold)
-        if ($total.KvarMin -le 0) { $gridS.Rows[$i].DefaultCellStyle.ForeColor = [Drawing.Color]::DarkRed }
+        $gridS.Rows[$i].DefaultCellStyle.Font = Typsnitt 11 -Fet
+        if ($total.KvarMin -le 0) { $gridS.Rows[$i].DefaultCellStyle.ForeColor = Farg $Tema.Fel }
     }
     foreach ($p in @($rader)) {
         if (-not $p) { continue }
@@ -2410,9 +2841,9 @@ function Uppdatera-Status {
 
 function Uppdatera-Webb([switch]$Allt) {
     $s = Anropa GET '/api/webb'
-    if (-not $s.Pa)  { $lblWebb.Text = 'Webbåtkomst: avstängd'; $lblWebb.ForeColor = [Drawing.Color]::Gray }
-    elseif ($s.Kor)  { $lblWebb.Text = "Webbåtkomst: på (port $($s.Port))"; $lblWebb.ForeColor = [Drawing.Color]::DarkGreen }
-    else             { $lblWebb.Text = "Webbåtkomst: påslagen men körs inte - $($s.Fel)"; $lblWebb.ForeColor = [Drawing.Color]::DarkOrange }
+    if (-not $s.Pa)  { $lblWebb.Text = 'Webbåtkomst: avstängd'; $lblWebb.ForeColor = Farg $Tema.Dim }
+    elseif ($s.Kor)  { $lblWebb.Text = "Webbåtkomst: på (port $($s.Port))"; $lblWebb.ForeColor = Farg $Tema.PrimarMork }
+    else             { $lblWebb.Text = "Webbåtkomst: påslagen men körs inte - $($s.Fel)"; $lblWebb.ForeColor = Farg $Tema.Varning }
     $btnWebbAv.Enabled = [bool]$s.Pa
     $btnWebbPa.Text = $(if ($s.Pa) { 'Starta om / byt port' } else { 'Slå på webbåtkomst' })
     if (-not $Allt) { return }
@@ -2603,14 +3034,12 @@ $btnWebbAv.Add_Click({
     }
 })
 
-$tabs.Add_SelectedIndexChanged({ if ($tabs.SelectedTab -eq $tab4) { Atgard { Uppdatera-Webb -Allt } } })
-
 $btnInst.Add_Click({
     Atgard {
         if (-not (Kor-Som-Admin '-Installera')) { return }
         if (-not (Vanta-Pa-Tjanst 30)) { Meddela 'AppLimit-tjänsten svarar inte efter installationen. Prova att starta om datorn.' 'Warning'; return }
         Ladda-Data; Fyll-Konton; Uppdatera-Konto; Uppdatera-Status
-        if ($tabs.SelectedTab -eq $tab4) { Uppdatera-Webb -Allt }
+        if ($Script:Sida -eq 'webb') { Uppdatera-Webb -Allt }
     }
 })
 
@@ -2629,7 +3058,7 @@ $timer.Add_Tick({
         $s = Api GET '/api/status' $null 10000
         Visa-Status $s.Status $s.Total
         Visa-Tjanst $s.Tjanst
-        if ($tabs.SelectedTab -eq $tab4) { Uppdatera-Webb }
+        if ($Script:Sida -eq 'webb') { Uppdatera-Webb }
     } catch {
         if ($_.Exception.Data['Kod'] -eq 401) {
             $timer.Stop()
@@ -2642,6 +3071,7 @@ $timer.Add_Tick({
 })
 
 # ---- Start ----
+Visa-Sida 'status'
 $form.Add_Shown({
     Atgard {
         Ladda-Data; Fyll-Konton; Uppdatera-Konto; Ladda-Granser; Uppdatera-Status
