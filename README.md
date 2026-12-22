@@ -31,7 +31,7 @@ Svara **Ja** på frågan om att installera, logga in som administratör när Win
 
 ## Så fungerar det
 
-AppLimit körs som Windows-tjänsten **AppLimit föräldrakontroll** (som SYSTEM). Tjänsten gör två saker:
+AppLimit körs som en bakgrundstjänst: den schemalagda uppgiften **AppLimitTjanst**, som körs som SYSTEM och startar med datorn. En liten vakt startar två delar och startar om dem om de stannar:
 
 - **Bevakningen** kontrollerar var 10:e sekund vilka program det begränsade kontot kör. Den räknar tiden, skickar varningar och stänger program när tiden eller pausen är slut.
 - **Servern** tar emot ändringar från inställningsfönstret (på `127.0.0.1`, bara från datorn själv) och, om du slår på det, från webbåtkomsten på hemnätverket. Varje ändring kräver adminlösenordet.

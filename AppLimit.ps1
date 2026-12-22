@@ -8,9 +8,12 @@
   * "Min tid" - fönster där vem som helst kan se hur mycket tid som är kvar
   * Webbåtkomst - administrera från en annan dator eller mobil på hemnätverket
 
-  AppLimit körs som en Windows-tjänst (SYSTEM). Inställningsfönstret behöver
-  inte administratör, utan ett eget adminlösenord. Bara installation,
-  avinstallation och "glömt lösenordet" kräver ett Windows-administratörskonto.
+  AppLimit körs som en bakgrundstjänst: en schemalagd uppgift som SYSTEM som
+  startar med datorn. (En äkta Windows-tjänst går inte med Smart App Control:
+  en egen exe-fil blockeras och PowerShell kan inte köras direkt som tjänst.)
+  Inställningsfönstret behöver inte administratör, utan ett eget adminlösenord.
+  Bara installation, avinstallation och "glömt lösenordet" kräver ett
+  Windows-administratörskonto.
 
   FÖRSTA GÅNGEN (PowerShell):
       Unblock-File .\AppLimit.ps1
@@ -22,20 +25,23 @@
          -Installera   installera/uppdatera (admin)
          -Avinstallera avinstallera (admin)
          -NyttLosenord sätt ett nytt adminlösenord (admin)
-         -Tjanst       bevakningen (startas av tjänsten)
-         -Server       lokalt API och webbåtkomst (startas av tjänsten)
+         -Vard         vakten: startar och vaktar bevakningen och servern
+                       (startas av den schemalagda uppgiften AppLimitTjanst)
+         -Tjanst       bevakningen (startas av vakten)
+         -Server       lokalt API och webbåtkomst (startas av vakten)
 #>
 param([switch]$Tjanst, [switch]$Server, [switch]$Webb, [switch]$Visa,
-      [switch]$Installera, [switch]$Avinstallera, [switch]$NyttLosenord)
+      [switch]$Installera, [switch]$Avinstallera, [switch]$NyttLosenord, [switch]$Vard)
 
-$Version    = '2.1'
+$Version    = '2.3'
 $IngenGrans = 1440                                           # Min/dag = 1440 (visas tomt) = ingen egen gräns, bara totaltiden
 
 # ------------------------------------------------------------------ Sökvägar
 $InstMapp   = Join-Path $env:ProgramFiles 'AppLimit'
 $InstSkript = Join-Path $InstMapp 'AppLimit.ps1'
-$TjanstExe  = Join-Path $InstMapp 'AppLimitTjanst.exe'       # Windows-tjänsten (liten C#-fil som startar skriptet)
-$TjanstNamn = 'AppLimit'
+$TjanstUppgift = 'AppLimitTjanst'                           # schemalagd uppgift (SYSTEM) som kör vakten -Vard
+$TjanstExe  = Join-Path $InstMapp 'AppLimitTjanst.exe'       # bara i version 2.0-2.2 (tas bort vid uppdatering)
+$TjanstNamn = 'AppLimit'                                     # Windows-tjänst i version 2.0-2.2 (tas bort vid uppdatering)
 $LokalPort  = 48443                                          # API för inställningsfönstret, bara 127.0.0.1
 $LokalUrl   = "http://127.0.0.1:$LokalPort/"
 $DataMapp   = Join-Path $env:ProgramData 'AppLimit'          # bara admin
@@ -545,10 +551,10 @@ function Status-Rader { (Status-Idag).Program }
 
 # Tjänsten och bevakningen. Bevakningen skriver status.json var 10:e sekund, så en gammal fil betyder att den har stannat.
 function Tjanst-Status {
-    $svc = Get-Service -Name $TjanstNamn -ErrorAction SilentlyContinue
-    if (-not $svc) { return [pscustomobject]@{ Niva = 'fel'; Text = 'tjänsten är inte installerad' } }
-    if ($svc.Status -ne 'Running') {
-        return [pscustomobject]@{ Niva = 'varning'; Text = "tjänsten är installerad men körs inte ($($svc.Status))" }
+    $t = Get-ScheduledTask -TaskName $TjanstUppgift -ErrorAction SilentlyContinue
+    if (-not $t) { return [pscustomobject]@{ Niva = 'fel'; Text = 'tjänsten är inte installerad' } }
+    if ($t.State -ne 'Running') {
+        return [pscustomobject]@{ Niva = 'varning'; Text = "tjänsten är installerad men körs inte ($($t.State))" }
     }
     $frisk = $false
     $s = Las-Json $StatusFil
@@ -1557,8 +1563,40 @@ function Webb-Js {
 '@
 }
 
+# ================================================================== VAKTEN
+# Startas av den schemalagda uppgiften AppLimitTjanst (som SYSTEM) vid datorstart och var 5:e minut
+# (om den redan körs händer inget). Startar bevakningen och servern och startar om dem om de stannar.
+if ($Vard) {
+    Sakra-Mappar
+    $LoggTillagg = '  [vakt]'
+    $barn = @{}; $startad = @{}; $vantaTill = @{}
+    Logga "Vakten startad (AppLimit $Version)"
+    while ($true) {
+        foreach ($lage in '-Tjanst', '-Server') {
+            $p = $barn[$lage]
+            if ($p -and -not $p.HasExited) { continue }
+            $nu = Get-Date
+            if ($p) {
+                # Stannade den direkt? Vänta lite längre innan nästa försök, så att loggen inte fylls.
+                $kort = (($nu - $startad[$lage]).TotalSeconds -lt 60)
+                Logga "$lage stannade (kod $($p.ExitCode)), startas om$(if ($kort) { ' om 30 sekunder' })"
+                $barn[$lage] = $null
+                $vantaTill[$lage] = $(if ($kort) { $nu.AddSeconds(30) } else { $nu })
+                continue
+            }
+            if ($vantaTill[$lage] -and $nu -lt $vantaTill[$lage]) { continue }
+            try {
+                $barn[$lage] = Start-Process $PsExe -WindowStyle Hidden -PassThru -ArgumentList (
+                    "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$PSCommandPath`" $lage")
+                $startad[$lage] = $nu
+            } catch { Logga "Kunde inte starta $($lage): $($_.Exception.Message)"; $vantaTill[$lage] = $nu.AddSeconds(30) }
+        }
+        Start-Sleep -Seconds 5
+    }
+}
+
 # ================================================================== BEVAKNING
-# Startas av Windows-tjänsten AppLimit (som SYSTEM).
+# Startas av vakten (som SYSTEM).
 if ($Tjanst) {
     $msgExe = Join-Path $env:SystemRoot 'System32\msg.exe'
     function Skicka($anv, $text) { if (Test-Path $msgExe) { & $msgExe $anv /TIME:60 $text *> $null } }
@@ -1712,7 +1750,7 @@ if ($Tjanst) {
 }
 
 # ================================================================== SERVER (lokalt API + webbåtkomst)
-# Startas av Windows-tjänsten AppLimit (som SYSTEM). Tjänsten startar om den om den stannar.
+# Startas av vakten (som SYSTEM). Vakten startar om den om den stannar.
 if ($Server -or $Webb) {
     Sakra-Mappar
     $S = @{ Sessioner = @{}; Fel = @{ lokal = 0; webb = 0 }
@@ -1904,90 +1942,6 @@ $GenvagStart = Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'AppLi
 $GenvagMinTid = Join-Path ([Environment]::GetFolderPath('CommonDesktopDirectory')) 'Min tid.lnk'
 $GenvagMinTidWebb = Join-Path ([Environment]::GetFolderPath('CommonDesktopDirectory')) 'Min tid (webbsida).lnk'
 
-# Windows-tjänsten: ett litet C#-program som startar bevakningen och servern som SYSTEM
-# och startar om dem om de stannar. Byggs vid installationen med kompilatorn som finns i Windows.
-function Tjanst-Kallkod {
-@'
-using System;
-using System.Diagnostics;
-using System.IO;
-using System.ServiceProcess;
-using System.Threading;
-
-public class AppLimitTjanst : ServiceBase
-{
-    static readonly string[] Lagen = { "-Tjanst", "-Server" };
-    readonly string ps = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
-    readonly string skript = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "AppLimit.ps1");
-    readonly ManualResetEvent stopp = new ManualResetEvent(false);
-    readonly Process[] proc = new Process[Lagen.Length];
-    readonly object las = new object();
-
-    public AppLimitTjanst()
-    {
-        ServiceName = "AppLimit";
-        CanStop = true;
-        CanShutdown = true;
-    }
-
-    protected override void OnStart(string[] args)
-    {
-        stopp.Reset();
-        for (int i = 0; i < Lagen.Length; i++)
-        {
-            int n = i;
-            Thread t = new Thread(delegate() { Vakta(n); });
-            t.IsBackground = true;
-            t.Start();
-        }
-    }
-
-    void Vakta(int i)
-    {
-        while (!stopp.WaitOne(0))
-        {
-            int vanta = 30000;
-            try
-            {
-                ProcessStartInfo psi = new ProcessStartInfo(ps,
-                    "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + skript + "\" " + Lagen[i]);
-                psi.UseShellExecute = false;
-                psi.CreateNoWindow = true;
-                DateTime start = DateTime.UtcNow;
-                Process p;
-                lock (las)
-                {
-                    if (stopp.WaitOne(0)) return;
-                    p = Process.Start(psi);
-                    proc[i] = p;
-                }
-                p.WaitForExit();
-                if ((DateTime.UtcNow - start).TotalSeconds > 60) vanta = 5000;
-            }
-            catch (Exception) { }
-            if (stopp.WaitOne(vanta)) return;
-        }
-    }
-
-    protected override void OnStop()
-    {
-        stopp.Set();
-        lock (las)
-        {
-            foreach (Process p in proc)
-            {
-                try { if (p != null && !p.HasExited) p.Kill(); } catch (Exception) { }
-            }
-        }
-    }
-
-    protected override void OnShutdown() { OnStop(); }
-
-    public static void Main() { ServiceBase.Run(new AppLimitTjanst()); }
-}
-'@
-}
-
 function Ta-Bort-Gamla-Uppgifter {
     # Version 1 använde schemalagda uppgifter i stället för en tjänst
     foreach ($t in $Uppgift, $WebbUppgift) {
@@ -1996,6 +1950,30 @@ function Ta-Bort-Gamla-Uppgifter {
             Unregister-ScheduledTask -TaskName $t -Confirm:$false -ErrorAction SilentlyContinue
         }
     }
+}
+
+# Stoppar vakten och processerna den har startat (de lever annars kvar när uppgiften stoppas)
+function Stoppa-Bakgrund {
+    if (Get-ScheduledTask -TaskName $TjanstUppgift -ErrorAction SilentlyContinue) {
+        Stop-ScheduledTask -TaskName $TjanstUppgift -ErrorAction SilentlyContinue
+    }
+    $skript = [regex]::Escape($InstSkript)
+    Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -match $skript -and $_.CommandLine -match ' -(Vard|Tjanst|Server|Webb)\b' } |
+        ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+}
+
+function Starta-Om-Bakgrund {
+    Stoppa-Bakgrund
+    if (Get-ScheduledTask -TaskName $TjanstUppgift -ErrorAction SilentlyContinue) { Start-ScheduledTask -TaskName $TjanstUppgift }
+}
+
+# Version 2.0-2.2 försökte köra AppLimit som en äkta Windows-tjänst
+function Ta-Bort-Gammal-Tjanst {
+    $svc = Get-Service -Name $TjanstNamn -ErrorAction SilentlyContinue
+    if (-not $svc) { return }
+    if ($svc.Status -ne 'Stopped') { Stop-Service -Name $TjanstNamn -Force -ErrorAction SilentlyContinue }
+    & sc.exe delete $TjanstNamn | Out-Null
 }
 
 function Installera-Allt {
@@ -2013,12 +1991,9 @@ function Installera-Allt {
         Satt-Losenord $l
     }
 
-    # Stoppa det som körs
-    $svc = Get-Service -Name $TjanstNamn -ErrorAction SilentlyContinue
-    if ($svc -and $svc.Status -ne 'Stopped') {
-        Stop-Service -Name $TjanstNamn -Force -ErrorAction Stop
-        $svc.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30))
-    }
+    # Stoppa det som körs, och ta bort det som äldre versioner använde
+    Stoppa-Bakgrund
+    Ta-Bort-Gammal-Tjanst
     Ta-Bort-Gamla-Uppgifter
     if ($hadeWebb) { $w = Till-Hash (Las-Json $WebbFil); $w.Pa = $true; Spara-Json ([pscustomobject]$w) $WebbFil }
 
@@ -2026,25 +2001,23 @@ function Installera-Allt {
     New-Item -ItemType Directory -Path $InstMapp -Force | Out-Null
     if ($PSCommandPath -ne $InstSkript) { Copy-Item -LiteralPath $PSCommandPath -Destination $InstSkript -Force }
     Remove-Item -LiteralPath (Join-Path $DataMapp 'AppLimit.ps1') -Force -ErrorAction SilentlyContinue   # mycket gammal version
+    Remove-Item -LiteralPath $TjanstExe -Force -ErrorAction SilentlyContinue                            # version 2.0-2.2
 
-    # Bygg tjänsten
-    for ($i = 0; $i -lt 20 -and (Test-Path -LiteralPath $TjanstExe); $i++) {
-        try { Remove-Item -LiteralPath $TjanstExe -Force -ErrorAction Stop } catch { Start-Sleep -Milliseconds 500 }
-    }
-    if (Test-Path -LiteralPath $TjanstExe) { throw 'Kunde inte ersätta tjänstefilen. Starta om datorn och försök igen.' }
-    Add-Type -TypeDefinition (Tjanst-Kallkod) -ReferencedAssemblies 'System.ServiceProcess' `
-             -OutputAssembly $TjanstExe -OutputType ConsoleApplication -ErrorAction Stop
-
-    $beskrivning = 'Bevakar programtid och pauser och tar emot ändringar från inställningsfönstret och webbåtkomsten.'
-    if (-not $svc) {
-        New-Service -Name $TjanstNamn -BinaryPathName "`"$TjanstExe`"" -DisplayName 'AppLimit föräldrakontroll' `
-                    -Description $beskrivning -StartupType Automatic -ErrorAction Stop | Out-Null
-    } else {
-        Set-Service -Name $TjanstNamn -StartupType Automatic -Description $beskrivning -ErrorAction SilentlyContinue
-    }
-    # Starta om tjänsten automatiskt om den skulle krascha
-    & sc.exe failure $TjanstNamn reset= 86400 actions= restart/5000/restart/10000/restart/60000 | Out-Null
-    Start-Service -Name $TjanstNamn -ErrorAction Stop
+    # Bakgrundstjänsten: schemalagd uppgift som SYSTEM. Startar vid datorstart och var 5:e minut
+    # (IgnoreNew: körs vakten redan händer inget), så den kommer igång igen om den skulle stanna.
+    $act = New-ScheduledTaskAction -Execute $PsExe `
+           -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$InstSkript`" -Vard"
+    $trg = @((New-ScheduledTaskTrigger -AtStartup),
+             (New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 5) `
+                                       -RepetitionDuration (New-TimeSpan -Days 3650)))
+    $prn = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+    $set = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew `
+           -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) `
+           -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
+    Register-ScheduledTask -TaskName $TjanstUppgift -Action $act -Trigger $trg -Principal $prn -Settings $set -Force `
+        -Description 'AppLimit föräldrakontroll: bevakar programtid och pauser och tar emot ändringar från inställningsfönstret och webbåtkomsten.' `
+        -ErrorAction Stop | Out-Null
+    Start-ScheduledTask -TaskName $TjanstUppgift -ErrorAction Stop
 
     # Genvägar. Inställningarna kräver inte längre administratör, så de finns även i Start-menyn för alla.
     $argInst = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$InstSkript`""
@@ -2064,14 +2037,9 @@ function Avinstallera-Allt {
     try { Avaktivera-Webb } catch { }
     $w = Las-Json $WebbFil
     if ($w -and $w.Tumavtryck) { Remove-Item -LiteralPath "Cert:\LocalMachine\My\$($w.Tumavtryck)" -Force -ErrorAction SilentlyContinue }
-    $svc = Get-Service -Name $TjanstNamn -ErrorAction SilentlyContinue
-    if ($svc) {
-        if ($svc.Status -ne 'Stopped') {
-            Stop-Service -Name $TjanstNamn -Force -ErrorAction SilentlyContinue
-            try { $svc.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30)) } catch { }
-        }
-        & sc.exe delete $TjanstNamn | Out-Null
-    }
+    Stoppa-Bakgrund
+    Unregister-ScheduledTask -TaskName $TjanstUppgift -Confirm:$false -ErrorAction SilentlyContinue
+    Ta-Bort-Gammal-Tjanst
     Ta-Bort-Gamla-Uppgifter
     Set-Location $env:SystemRoot
     Start-Sleep -Seconds 1
@@ -2089,7 +2057,7 @@ if ($Installera -or $Avinstallera -or $NyttLosenord) {
     if ($Installera) {
         try {
             Installera-Allt
-            $txt = ("Klart! AppLimit körs nu som Windows-tjänsten 'AppLimit föräldrakontroll' och startar automatiskt med datorn.`r`n`r`n" +
+            $txt = ("Klart! AppLimit körs nu i bakgrunden (schemalagda uppgiften '$TjanstUppgift', som SYSTEM) och startar automatiskt med datorn.`r`n`r`n" +
                     "Öppna inställningarna med genvägen 'AppLimit' (skrivbordet eller Start-menyn) och logga in med adminlösenordet. " +
                     "Det fungerar från alla konton, även ett standardkonto.`r`n`r`n" +
                     "'Min tid' och 'Min tid (webbsida)' finns på allas skrivbord.")
@@ -2110,7 +2078,7 @@ if ($Installera -or $Avinstallera -or $NyttLosenord) {
         try {
             Satt-Losenord $l
             # Starta om tjänsten så att alla som är inloggade med det gamla lösenordet loggas ut
-            if (Get-Service -Name $TjanstNamn -ErrorAction SilentlyContinue) { Restart-Service -Name $TjanstNamn -Force -ErrorAction SilentlyContinue }
+            Starta-Om-Bakgrund
             Meddela 'Det nya adminlösenordet är sparat.'
         } catch { Meddela $_.Exception.Message 'Error'; exit 1 }
         exit
@@ -2199,10 +2167,10 @@ function Anropa([string]$metod, [string]$vag, $data = $null) {
 $ping = $null
 try { $ping = Api GET '/api/ping' $null 3000 } catch { }
 if (-not $ping) {
-    $svc = Get-Service -Name $TjanstNamn -ErrorAction SilentlyContinue
-    if ($svc) { $ping = Vanta-Pa-Tjanst 15 }      # den kanske håller på att starta
+    $installerad = Test-Path -LiteralPath $InstSkript
+    if ($installerad) { $ping = Vanta-Pa-Tjanst 15 }      # den kanske håller på att starta
     if (-not $ping) {
-        $txt = $(if ($svc) { "AppLimit-tjänsten är installerad men svarar inte.`r`n`r`nVill du installera om den? Det kräver ett Windows-administratörskonto." }
+        $txt = $(if ($installerad) { "AppLimit-tjänsten är installerad men svarar inte.`r`n`r`nVill du installera om den? Det kräver ett Windows-administratörskonto." }
                  else { "AppLimit är inte installerat på den här datorn (eller så används en äldre version).`r`n`r`n" +
                         "Vill du installera nu? Det kräver ett Windows-administratörskonto en gång. Sedan räcker adminlösenordet." })
         if (-not (Fraga $txt)) { exit }
@@ -2650,7 +2618,7 @@ $btnAvinst.Add_Click({
     Atgard {
         if (-not (Kor-Som-Admin '-Avinstallera')) { return }
         Start-Sleep -Seconds 1
-        if (-not (Get-Service -Name $TjanstNamn -ErrorAction SilentlyContinue) -or -not (Vanta-Pa-Tjanst 2)) { $form.Close() }
+        if (-not (Test-Path -LiteralPath $InstSkript) -or -not (Vanta-Pa-Tjanst 2)) { $form.Close() }
     }
 })
 

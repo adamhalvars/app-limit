@@ -55,8 +55,7 @@ Raden **AppLimit-tjänsten** högst upp ska nu visa **körs** i grönt. Välj ba
 | Vad | Var |
 |---|---|
 | Programmet kopieras | `C:\Program Files\AppLimit\AppLimit.ps1` |
-| Tjänstprogrammet byggs (en liten fil som startar skriptet) | `C:\Program Files\AppLimit\AppLimitTjanst.exe` |
-| Windows-tjänsten **AppLimit föräldrakontroll** (namn `AppLimit`), körs som SYSTEM, startar automatiskt med datorn och startas om om den kraschar | Tjänster (`services.msc`) |
+| Bakgrundstjänsten: schemalagda uppgiften **AppLimitTjanst**, som körs som SYSTEM, startar med datorn och kontrolleras var 5:e minut. Den startar bevakningen och servern och startar om dem om de stannar. Den fungerar även med Smart App Control påslaget. | Schemaläggaren (`taskschd.msc`) |
 | Inställningar, adminlösenord (som hash), förbrukning och logg – bara admin och tjänsten kan läsa | `C:\ProgramData\AppLimit\` |
 | Status för "Min tid" (alla kan läsa) | `C:\ProgramData\AppLimitStatus\` |
 | Genväg **AppLimit** (inställningar) | Ditt skrivbord och Start-menyn för alla användare |
@@ -91,7 +90,7 @@ Det tar bort tjänsten, webbåtkomsten (brandväggsregel och certifikat), alla p
 |---|---|
 | *"kan inte läsas in eftersom körning av skript är inaktiverad"* | Du glömde `-ExecutionPolicy Bypass`, eller `Unblock-File`. Kör kommandona i steg 2 igen. |
 | Inget händer när jag dubbelklickar på `.ps1`-filen | Dubbelklick öppnar bara filen i Anteckningar. Använd kommandona i steg 2. |
-| *AppLimit-tjänsten: installerad men körs inte* | Starta om datorn, eller tryck **Installera / uppdatera**. Du kan också starta tjänsten **AppLimit föräldrakontroll** i `services.msc`. |
+| *AppLimit-tjänsten: installerad men körs inte* | Vänta 5 minuter (uppgiften startar sig själv igen), starta om datorn eller tryck **Installera / uppdatera**. Du kan också köra uppgiften **AppLimitTjanst** i Schemaläggaren. |
 | *Tjänsten körs, men bevakningen har inte svarat på en stund* | Vänta en halv minut – tjänsten startar om bevakningen själv. Hjälper det inte, kolla loggen och tryck **Installera / uppdatera**. |
 | *Installerad version ..., den här filen är ...* | Tryck **Installera / uppdatera**. |
 | *Får ingen kontakt med AppLimit-tjänsten* när fönstret öppnas | Tjänsten körs inte. AppLimit frågar om du vill installera om den – svara **Ja**. Annars: starta om datorn. |
@@ -100,4 +99,5 @@ Det tar bort tjänsten, webbåtkomsten (brandväggsregel och certifikat), alla p
 | *För många felaktiga försök* | Inloggningen är spärrad en stund (högst 15 minuter) efter fem fel i rad. Spärren på datorn och på webben räknas var för sig. |
 | Webbsidan går inte att nå från den andra datorn | Kontrollera att fliken *Lösenord och webbåtkomst* säger **på**, att båda enheterna är på samma nätverk och att nätverket är inställt som **Privat** i Windows. Prova adressen med IP-nummer i stället för datornamnet. |
 | *Webbåtkomst: påslagen men körs inte* | Raden visar orsaken. Oftast används porten av något annat – välj en annan port och tryck **Starta om / byt port**. |
-| Antivirus varnar | Skriptet stänger andra program, och tjänsten är en exe-fil som byggs på datorn, vilket ibland flaggas. Läs koden och lägg till ett undantag för `C:\Program Files\AppLimit` om du litar på den. |
+| *Installationen misslyckades: ... Cannot start service AppLimit* | Version 2.0–2.2 försökte köra AppLimit som en äkta Windows-tjänst, vilket inte fungerar med **Smart App Control**. Ladda ner den senaste `AppLimit.ps1` och installera igen – den gamla tjänsten tas bort automatiskt. |
+| Antivirus varnar | Skriptet stänger andra program, vilket ibland flaggas. Läs koden och lägg till ett undantag för `C:\Program Files\AppLimit` om du litar på den. |
