@@ -33,7 +33,7 @@
 param([switch]$Tjanst, [switch]$Server, [switch]$Webb, [switch]$Visa,
       [switch]$Installera, [switch]$Avinstallera, [switch]$NyttLosenord, [switch]$Vard)
 
-$Version    = '2.4'
+$Version    = '2.5'
 $IngenGrans = 1440                                           # Min/dag = 1440 (visas tomt) = ingen egen gräns, bara totaltiden
 
 # ------------------------------------------------------------------ Sökvägar
@@ -945,6 +945,22 @@ function Webb-Data($konto) {
     }
 }
 
+# Läser en parameter ur adressen som UTF-8. HttpListeners QueryString avkodar med fel teckenkodning,
+# så att t.ex. kontot "Måns" blir "MÃ¥ns" och inte hittas.
+function Query-Varde($req, [string]$namn) {
+    $raw = [string]$req.RawUrl
+    $i = $raw.IndexOf('?')
+    if ($i -lt 0) { return $null }
+    foreach ($del in $raw.Substring($i + 1).Split('&')) {
+        $kv = $del.Split(@('='), 2, [StringSplitOptions]::None)
+        if ([Uri]::UnescapeDataString($kv[0].Replace('+', ' ')) -eq $namn) {
+            if ($kv.Count -lt 2) { return '' }
+            return [Uri]::UnescapeDataString($kv[1].Replace('+', ' '))
+        }
+    }
+    return $null
+}
+
 function Session-Token($req) {
     $c = $req.Cookies['AppLimit']
     if ($c -and $c.Value -match '^[0-9a-f]{64}$') { return $c.Value }
@@ -1018,9 +1034,9 @@ function Hantera-Webbanrop($ctx, $S) {
     $svar = $null
     try {
         switch ("$metod $vag") {
-            'GET /api/data'      { $svar = Webb-Data $req.QueryString['konto'] }
+            'GET /api/data'      { $svar = Webb-Data (Query-Varde $req 'konto') }
             'GET /api/status'    { $idag = Status-Idag; $svar = [pscustomobject]@{ Status = @($idag.Program); Total = $idag.Total; Tjanst = Tjanst-Status } }
-            'GET /api/processer' { $svar = [pscustomobject]@{ Program = @(Korande-Program (Webb-Konto $req.QueryString['konto'] -Kravs)) } }
+            'GET /api/processer' { $svar = [pscustomobject]@{ Program = @(Korande-Program (Webb-Konto (Query-Varde $req 'konto') -Kravs)) } }
             'GET /api/logg' {
                 $rader = @()
                 if (Test-Path -LiteralPath $LoggFil) { $rader = @(Get-Content -LiteralPath $LoggFil -Tail 300 -Encoding UTF8 | ForEach-Object { [string]$_ }) }
