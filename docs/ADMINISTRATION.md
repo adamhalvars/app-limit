@@ -128,6 +128,32 @@ Barnet får också meddelanden när programmet stängs, med information om när 
 
 ---
 
+## Webbplatser
+
+Här spärrar du webbplatser på kontot som är valt överst. Varje konto har sin egen lista.
+
+1. Skriv en adress per rad, till exempel `youtube.com`.
+2. Tryck **Spara webbplatser**.
+3. Starta om webbläsaren på barnets konto om den är öppen. Säkrast är att barnet loggar ut och in igen, eftersom Edge och Chrome kan ligga kvar i bakgrunden.
+
+Ta bort en rad och spara för att öppna webbplatsen igen. Även då behöver webbläsaren startas om.
+
+| Du skriver | Det här spärras |
+|---|---|
+| `youtube.com` | Hela YouTube, även `www.youtube.com` och `m.youtube.com` |
+| `example.com/spel` | Bara den delen av webbplatsen |
+
+Bra att veta:
+
+- Spärren gäller i **Edge, Chrome och Firefox**. Andra webbläsare stoppar du under *Speltid och program*, med *Egen gräns* = 0.
+- **Appar påverkas inte.** Finns webbplatsen också som app får du begränsa appen under *Speltid och program*.
+- Så länge listan inte är tom går det **inte att logga in med ett Microsoft-konto i Edge** på barnets konto. Edge struntar nämligen i spärrlistan i en profil som är inloggad med ett privat Microsoft-konto.
+- Spärrar du bara en del av en webbplats kan barnet ibland ändå komma dit genom att klicka sig fram på webbplatsen. Spärra hela webbplatsen om det är viktigt.
+- Webbläsaren kan visa att den "hanteras av din organisation". Det är AppLimits spärr som syns.
+- Barnets konto måste vara ett **standardkonto**. En administratör kan ta bort spärren.
+
+---
+
 ## Inloggningstider
 
 Bestämmer vilka klockslag kontot får **logga in** på datorn. Den stora rutan visar de tider som gäller just nu, dag för dag.
@@ -153,7 +179,7 @@ I rutan **Adminlösenord**: skriv det nuvarande lösenordet och det nya två gå
 
 ### Webbåtkomst
 
-Med webbåtkomst kan du göra allt ovan från en annan dator eller mobil på samma nätverk: byta kontotyp, ställa in inloggningstider och programgränser, ge extra tid och läsa loggen. Du loggar in med samma adminlösenord. Webbåtkomsten är avstängd tills du slår på den.
+Med webbåtkomst kan du göra allt ovan från en annan dator eller mobil på samma nätverk: byta kontotyp, ställa in inloggningstider, programgränser och spärrade webbplatser, ge extra tid och läsa loggen. Du loggar in med samma adminlösenord. Webbåtkomsten är avstängd tills du slår på den.
 
 Att slå på och av webbåtkomsten, och att byta lösenord, går bara att göra i fönstret på datorn – inte via webben.
 
@@ -230,7 +256,7 @@ Sidan finns bara på datorn själv. Du som förälder ser samma sak på fliken *
 
 | Fil | Innehåll |
 |---|---|
-| `C:\ProgramData\AppLimit\config.json` | Inställningar för varje konto (gränser, total tid, varningstid) |
+| `C:\ProgramData\AppLimit\config.json` | Inställningar för varje konto (gränser, total tid, varningstid, spärrade webbplatser) |
 | `C:\ProgramData\AppLimit\forbrukning.json` | Dagens förbrukning för varje konto (per program och totalt) och pauser |
 | `C:\ProgramData\AppLimit\logg.txt` | Logg över stoppade program, ändringar och fel (rensas vid 1 MB) |
 | `C:\ProgramData\AppLimit\webb.json` | Adminlösenordets hash, webbåtkomst på/av, port och certifikat |
@@ -246,6 +272,6 @@ Mappen `C:\ProgramData\AppLimit` kan bara läsas av administratörer och SYSTEM 
 
 - Tiden räknas när programmet **är igång**, även om det ligger minimerat.
 - Gränserna gäller per **processnamn**. Ett omdöpt program eller en annan webbläsare räknas inte – bocka för alla vägar till samma sak.
-- Webbplatser kan inte begränsas var för sig, bara hela webbläsaren.
+- Webbplatser kan spärras helt, men inte få en egen tid per dag. Spärren gäller bara i Edge, Chrome och Firefox.
 - Den som har ett administratörskonto kan stänga av allt, och den som kan adminlösenordet kan ändra allt. Håll båda hemliga.
 - Barnet kan inte stoppa tjänsten från ett standardkonto, men den som kan stänga av datorn och starta den i felsäkert läge, eller installera om Windows, kommer förstås runt allt.

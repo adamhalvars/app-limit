@@ -92,7 +92,9 @@ Fortsätt med [ADMINISTRATION.md](ADMINISTRATION.md) för att sätta inloggnings
 2. Kör den på samma sätt som i steg 2 och logga in med adminlösenordet. Längst ner i sidomenyn står det att den installerade versionen skiljer sig från filen.
 3. Tryck **Installera / uppdatera** längst ner i sidomenyn och svara **Ja** när Windows frågar. Tjänsten stoppas, uppdateras och startas igen. Dina inställningar, ditt adminlösenord och dagens förbrukning sparas.
 
-Från och med version 2.6 kan varje konto ha egna gränser. Gränserna du redan har ligger kvar på samma konto som förut. Går du tillbaka till en äldre version efter uppdateringen behöver du ställa in gränserna igen.
+Från och med version 2.6 kan varje konto ha egna gränser. Gränserna du redan har ligger kvar på samma konto som förut. Går du tillbaka till version 2.5 eller äldre efter uppdateringen behöver du ställa in gränserna igen.
+
+Från och med version 2.7 går det att spärra webbplatser. **Töm listorna under *Webbplatser* innan du går tillbaka till en äldre version**, och låt barnet logga in en gång. Äldre versioner kan inte ta bort spärren.
 
 Kommer du från version 1 svarar du i stället **Ja** på frågan om att installera direkt när du startar filen.
 
@@ -101,7 +103,7 @@ Kommer du från version 1 svarar du i stället **Ja** på frågan om att install
 1. Öppna **AppLimit** och logga in.
 2. Tryck **Avinstallera...** längst ner i sidomenyn, svara **Ja** när Windows frågar och bekräfta.
 
-Det tar bort tjänsten, webbåtkomsten (brandväggsregel och certifikat), alla programgränser, data och genvägar.
+Det tar bort tjänsten, webbåtkomsten (brandväggsregel och certifikat), alla programgränser, spärrade webbplatser, data och genvägar.
 **Inloggningstider och kontotyp ändras inte** – ta bort inloggningsbegränsningen på sidan *Inloggningstider* först om du vill det.
 
 ## Felsökning

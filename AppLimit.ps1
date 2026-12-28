@@ -4,6 +4,7 @@
   * Inloggningstider (vilka klockslag kontot får logga in)
   * Tidsgräns per program och dag, med egna gränser för varje konto
   * Tvingad paus efter en viss tids spelande
+  * Spärrade webbplatser i Edge, Chrome och Firefox, med en egen lista för varje konto
   * Kontotyp (standard/administratör)
   * "Min tid" - fönster där vem som helst kan se hur mycket tid som är kvar
   * Webbåtkomst - administrera från en annan dator eller mobil på hemnätverket
@@ -34,7 +35,7 @@
 param([switch]$Tjanst, [switch]$Server, [switch]$Webb, [switch]$Visa, [switch]$VisaWebb,
       [switch]$Installera, [switch]$Avinstallera, [switch]$NyttLosenord, [switch]$Vard)
 
-$Version    = '2.6'
+$Version    = '2.7'
 $IngenGrans = 1440                                           # Min/dag = 1440 (visas tomt) = ingen egen gräns, bara totaltiden
 
 # ------------------------------------------------------------------ Sökvägar
@@ -112,7 +113,7 @@ function Ta-Las {
     }
 }
 
-# Gränserna för alla konton: en lista med Anvandare, VarnaMinuter, TotalMinuter och Granser.
+# Inställningarna för alla konton: en lista med Anvandare, VarnaMinuter, TotalMinuter, Granser och Webbplatser.
 # Till och med version 2.5 fanns bara ett konto, direkt i filens rot.
 function Las-Konfig {
     $k = Las-Json $KonfigFil
@@ -125,11 +126,15 @@ function Las-Konfig {
             VarnaMinuter = $(if ($null -ne $e.VarnaMinuter) { [int]$e.VarnaMinuter } else { 5 })
             TotalMinuter = $(if ($null -ne $e.TotalMinuter) { [int]$e.TotalMinuter } else { 0 })
             Granser      = @(@($e.Granser) | Where-Object { $_ })
+            Webbplatser  = @(@($e.Webbplatser) | Where-Object { $_ } | ForEach-Object { [string]$_ })
         }
     }
 }
 
-# Ett kontos gränser, eller $null om kontot inte har några
+# Har kontot någon gräns för program? (Annars finns bara spärrade webbplatser.)
+function Har-Granser($k) { [bool]($k -and (@($k.Granser).Count -gt 0 -or $k.TotalMinuter -gt 0)) }
+
+# Ett kontos inställningar, eller $null om kontot inte har några
 function Konto-Konfig($anv) { Las-Konfig | Where-Object { $_.Anvandare -eq $anv } | Select-Object -First 1 }
 
 function Spara-Konfig($lista) { Spara-Json ([pscustomobject]@{ Konton = @($lista) }) $KonfigFil }
@@ -757,30 +762,232 @@ function Kontrollera-Total($v) {
     return $t
 }
 
-# Sparar ett kontos gränser. De andra kontona ändras inte. Utan både program och totaltid tas kontot bort ur listan.
-function Spara-Granser($anv, [int]$varna, $lista, [int]$total = 0) {
+# Ändrar ett kontos inställningar, t.ex. @{ TotalMinuter = 60 }. Resten av kontot och de andra kontona ändras inte.
+# Ett konto utan både gränser och spärrade webbplatser tas bort ur listan.
+function Andra-Konto($anv, [hashtable]$nytt) {
     Sakra-Mappar
-    $lista = @($lista | Where-Object { $_ })
-    $ny = [pscustomobject]@{ Anvandare = [string]$anv; VarnaMinuter = $varna; TotalMinuter = $total; Granser = $lista }
-    $behall = ($lista.Count -gt 0 -or $total -gt 0)
     $las = Ta-Las
     try {
-        # En fil som inte går att läsa får inte skrivas över: då försvinner de andra kontonas gränser
+        # En fil som inte går att läsa får inte skrivas över: då försvinner de andra kontonas inställningar
         if ((Test-Path -LiteralPath $KonfigFil) -and -not (Las-Json $KonfigFil)) {
             throw "Inställningsfilen går inte att läsa ($KonfigFil). Inget har sparats."
         }
-        $fanns = $false
-        $alla = @(foreach ($k in @(Las-Konfig)) {
-            if ($k.Anvandare -ne $anv) { $k }
-            else { $fanns = $true; if ($behall) { $ny } }
-        })
-        if ($behall -and -not $fanns) { $alla += $ny }
-        Spara-Konfig $alla
+        $alla = @(Las-Konfig)
+        $k = $alla | Where-Object { $_.Anvandare -eq $anv } | Select-Object -First 1
+        if (-not $k) {
+            $k = [pscustomobject]@{ Anvandare = [string]$anv; VarnaMinuter = 5; TotalMinuter = 0; Granser = @(); Webbplatser = @() }
+            $alla += $k
+        }
+        foreach ($n in $nytt.Keys) { $k.$n = $nytt[$n] }
+        Spara-Konfig @($alla | Where-Object { (Har-Granser $_) -or @($_.Webbplatser).Count -gt 0 })
     } finally { $las.Dispose() }
-    if (-not $behall) { Logga "Programgränserna borttagna för $anv"; return }
+}
+
+function Spara-Granser($anv, [int]$varna, $lista, [int]$total = 0) {
+    $lista = @($lista | Where-Object { $_ })
+    Andra-Konto $anv @{ VarnaMinuter = $varna; TotalMinuter = $total; Granser = $lista }
+    if ($lista.Count -eq 0 -and $total -le 0) { Logga "Programgränserna borttagna för $anv"; return }
     $txt = "Programgränser sparade för $anv ($($lista.Count) st"
     if ($total -gt 0) { $txt += ", totalt $(Tid-Text $total) per dag" }
     Logga "$txt)"
+}
+
+# ------------------------------------------------------------------ Spärrade webbplatser
+# Gör om det som skrivits (en adress per rad, eller med komma) till adresser utan https:// och www.
+# Kastar ett fel med en text som kan visas för användaren.
+function Kontrollera-Webbplatser($text) {
+    $sett = @{}
+    $ut = @(foreach ($rad in ((@($text) | ForEach-Object { [string]$_ }) -join "`n") -split '[\s,;]+') {
+        if (-not $rad) { continue }
+        if ($rad -match '[?#]') { throw "Ta bort allt från ? eller # i adressen '$rad'. Det går att spärra en hel webbplats eller en del av den, men inte en enskild video eller sökning." }
+        $a = ($rad -replace '^[a-zA-Z][a-zA-Z0-9+.-]*://', '') -replace '^\*\.', ''
+        $varddel, $stig = $a -split '/', 2
+        $vard = $varddel.ToLowerInvariant().TrimEnd('.') -replace '^www\.(?=.+\.)', ''
+        try { $vard = (New-Object Globalization.IdnMapping).GetAscii($vard) } catch { $vard = '' }     # å, ä, ö
+        if ($vard.Length -gt 253 -or $vard -notmatch '^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$') {
+            throw "'$rad' är ingen giltig webbadress. Skriv till exempel youtube.com."
+        }
+        $stig = ([string]$stig).TrimEnd('/')
+        if ($stig -match '[*]') { throw "Använd inte * i adressen '$rad'." }
+        $adress = $(if ($stig) { "$vard/$stig" } else { $vard })
+        if (-not $sett.ContainsKey($adress)) { $sett[$adress] = $true; $adress }
+    })
+    if ($ut.Count -gt 500) { throw 'Listan kan ha högst 500 webbplatser.' }
+    return $ut
+}
+
+function Spara-Webbplatser($anv, $lista) {
+    $lista = @($lista | Where-Object { $_ })
+    Andra-Konto $anv @{ Webbplatser = $lista }
+    if ($lista.Count) { Logga "Spärrade webbplatser sparade för $($anv): $($lista -join ', ')" }
+    else { Logga "Inga webbplatser är längre spärrade för $anv" }
+}
+
+# Spärren är webbläsarnas egna principer, i kontots del av registret (HKEY_USERS\<SID>\Software\Policies).
+# Ett standardkonto kan läsa dem men inte ändra dem. I $SparrNyckel sparas vad AppLimit har lagt dit, så att
+# principer som någon annan har satt får vara kvar.
+$SparrNyckel = 'Software\Policies\AppLimit'
+$EdgeNyckel  = 'Software\Policies\Microsoft\Edge'
+$SparrListor = @(
+    @{ Nyckel = "$EdgeNyckel\URLBlocklist"; Firefox = $false }
+    @{ Nyckel = 'Software\Policies\Google\Chrome\URLBlocklist'; Firefox = $false }
+    @{ Nyckel = 'Software\Policies\Mozilla\Firefox\WebsiteFilter\Block'; Firefox = $true })
+
+# youtube.com spärrar även m.youtube.com och de andra underdomänerna
+function Sparr-Monster([string]$adress, [bool]$firefox) {
+    if (-not $firefox) { return $adress }
+    $vard, $stig = $adress -split '/', 2
+    if ($stig) { return "*://*.$vard/$stig*" }
+    return "*://*.$vard/*"
+}
+
+function Las-Reglista($rot, [string]$nyckel) {
+    $k = $rot.OpenSubKey($nyckel)
+    if (-not $k) { return }
+    try { $k.GetValueNames() | Where-Object { $_ -match '^\d+$' } | Sort-Object { [int]$_ } | ForEach-Object { [string]$k.GetValue($_) } }
+    finally { $k.Dispose() }
+}
+
+# Bara SYSTEM och administratörer får ändra nyckeln, även om kontot skulle ha större rättigheter högre upp
+function Skydda-Nyckel($rot, [string]$nyckel) {
+    $a = New-Object Security.AccessControl.RegistrySecurity
+    $a.SetSecurityDescriptorSddlForm('D:P(A;CI;KA;;;SY)(A;CI;KA;;;BA)(A;CI;KR;;;BU)(A;CI;KR;;;RC)(A;CI;KR;;;AC)', 'Access')
+    # Rätten att ändra behörigheter ingår inte när en nyckel öppnas för vanlig skrivning
+    $k = $rot.OpenSubKey($nyckel, [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree,
+                         [Security.AccessControl.RegistryRights]'ReadKey, ChangePermissions')
+    try { $k.SetAccessControl($a) } finally { $k.Dispose() }
+}
+
+# Tar bort nyckeln om den är tom, och sedan de tomma nycklarna ovanför
+function Ta-Bort-Tom-Nyckel($rot, [string]$nyckel) {
+    while ($nyckel -like 'Software\Policies\*') {
+        $k = $rot.OpenSubKey($nyckel)
+        if ($k) {
+            $tom = ($k.ValueCount -eq 0 -and $k.SubKeyCount -eq 0)
+            $k.Dispose()
+            if (-not $tom) { return }
+            $rot.DeleteSubKey($nyckel, $false)
+        }
+        $nyckel = Split-Path -Parent $nyckel
+    }
+}
+
+function Skriv-Reglista($rot, [string]$nyckel, $varden) {
+    $k = $rot.CreateSubKey($nyckel)
+    try {
+        foreach ($n in @($k.GetValueNames() | Where-Object { $_ -match '^\d+$' })) { $k.DeleteValue($n) }
+        $i = 0
+        foreach ($v in @($varden)) { $i++; $k.SetValue([string]$i, [string]$v) }     # måste vara 1, 2, 3 ... utan luckor
+        if ($i) { Skydda-Nyckel $rot $nyckel }
+    } finally { $k.Dispose() }
+    if (-not $i) { Ta-Bort-Tom-Nyckel $rot $nyckel }
+}
+
+# Lägger in listan i ett kontos registerdel ($rot), eller tar bort den om listan är tom.
+# Körs varje varv: skriver bara om något skiljer sig. Returnerar $true om något ändrades.
+function Satt-Webbsparr($rot, $lista) {
+    $lista = @($lista | Where-Object { $_ })
+    $forra = @(); $egenEdge = $false
+    $m = $rot.OpenSubKey($SparrNyckel)
+    if ($m) {
+        $forra = @($m.GetValue('Webbplatser', @())); $egenEdge = ($m.GetValue('EdgeInloggning', 0) -eq 1)
+        $m.Dispose()
+    } elseif ($lista.Count -eq 0) { return $false }
+
+    $skriv = @(foreach ($l in $SparrListor) {
+        $vara  = @($lista | ForEach-Object { Sparr-Monster $_ $l.Firefox })
+        $gamla = @($forra | ForEach-Object { Sparr-Monster $_ $l.Firefox })
+        $nu    = @(Las-Reglista $rot $l.Nyckel)
+        $nya   = @($nu | Where-Object { $gamla -cnotcontains $_ -and $vara -cnotcontains $_ }) + $vara
+        if (($nu -join "`n") -cne ($nya -join "`n")) { @{ Nyckel = $l.Nyckel; Varden = $nya } }
+    })
+    # Edge struntar i spärrlistan i en profil som är inloggad med ett Microsoft-konto. Därför stängs den inloggningen av.
+    $edge = $null
+    $k = $rot.OpenSubKey($EdgeNyckel)
+    if ($k) { $edge = $k.GetValue('BrowserSignin', $null); $k.Dispose() }
+    $edgePa = ($lista.Count -gt 0 -and $null -eq $edge)
+    $edgeAv = ($lista.Count -eq 0 -and $egenEdge)
+    $nyLista = (($forra -join "`n") -cne ($lista -join "`n"))
+    if (-not $skriv.Count -and -not $edgePa -and -not $edgeAv -and -not $nyLista -and $lista.Count) { return $false }
+
+    # Anteckningen först, med både gammalt och nytt: avbryts vi här går allt ändå att ta bort nästa varv
+    $m = $rot.CreateSubKey($SparrNyckel)
+    try {
+        $m.SetValue('Webbplatser', [string[]]@(@($forra) + $lista | Select-Object -Unique), 'MultiString')
+        if ($edgePa) { $m.SetValue('EdgeInloggning', 1, 'DWord') }
+        foreach ($e in $skriv) { Skriv-Reglista $rot $e.Nyckel $e.Varden }
+        if ($edgePa) { $k = $rot.CreateSubKey($EdgeNyckel); try { $k.SetValue('BrowserSignin', 0, 'DWord') } finally { $k.Dispose() } }
+        if ($edgeAv) {
+            $k = $rot.OpenSubKey($EdgeNyckel, $true)
+            if ($k) { try { $k.DeleteValue('BrowserSignin', $false) } finally { $k.Dispose() }; Ta-Bort-Tom-Nyckel $rot $EdgeNyckel }
+        }
+        if ($lista.Count) { $m.SetValue('Webbplatser', [string[]]$lista, 'MultiString'); Skydda-Nyckel $rot $SparrNyckel }
+    } finally { $m.Dispose() }
+    if (-not $lista.Count) { $rot.DeleteSubKeyTree($SparrNyckel, $false) }
+    return $true
+}
+
+function Konto-Sid($anv) {
+    (New-Object Security.Principal.NTAccount($env:COMPUTERNAME, $anv)).Translate([Security.Principal.SecurityIdentifier]).Value
+}
+
+# Ser till att alla inloggade konton har rätt spärr. Ett konto som är utloggat får den inom 10 sekunder efter inloggning.
+# $felMinne: senaste felet per konto, så att samma fel inte loggas varje varv.
+function Uppdatera-Webbsparrar($konton, [hashtable]$felMinne) {
+    $perSid = @{}
+    foreach ($k in @($konton)) {
+        if (@($k.Webbplatser).Count -eq 0) { continue }
+        try { $perSid[(Konto-Sid $k.Anvandare)] = $k } catch { }      # kontot finns inte längre
+    }
+    foreach ($sid in @([Microsoft.Win32.Registry]::Users.GetSubKeyNames() | Where-Object { $_ -match '^S-1-(5-21|12-1)-[\d-]+$' })) {
+        $rot = $null
+        try {
+            $rot = [Microsoft.Win32.Registry]::Users.OpenSubKey($sid, $true)
+            if (-not $rot) { continue }
+            $k = $perSid[$sid]
+            if (Satt-Webbsparr $rot $(if ($k) { $k.Webbplatser } else { @() })) {
+                $namn = $(if ($k) { $k.Anvandare } else { $sid })
+                Logga "Webbspärren uppdaterad för $namn"
+                if ($k) { Skicka $namn 'Listan över spärrade webbplatser har ändrats. Stäng och öppna webbläsaren igen.' }
+            }
+            $felMinne.Remove($sid)
+        } catch {
+            if ($felMinne[$sid] -ne $_.Exception.Message) { $felMinne[$sid] = $_.Exception.Message; Logga "Webbspärren gick inte att uppdatera för $($sid): $($_.Exception.Message)" }
+        } finally { if ($rot) { $rot.Dispose() } }
+    }
+}
+
+# Tar bort spärren för alla konton på datorn, även de som är utloggade. Returnerar de profiler som inte gick.
+function Ta-Bort-Alla-Webbsparrar {
+    $lista = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList'
+    foreach ($p in @(Get-ChildItem -LiteralPath $lista | Where-Object { $_.PSChildName -match '^S-1-(5-21|12-1)-[\d-]+$' })) {
+        $sid = $p.PSChildName; $mapp = [string]$p.GetValue('ProfileImagePath')
+        $namn = $sid; $laddad = $false; $rot = $null
+        try {
+            if ([Microsoft.Win32.Registry]::Users.GetSubKeyNames() -notcontains $sid) {
+                $fil = Join-Path $mapp 'NTUSER.DAT'
+                if (-not (Test-Path -LiteralPath $fil)) { continue }
+                $namn = 'AppLimitTillfallig'
+                & reg.exe load "HKU\$namn" $fil *> $null
+                if ($LASTEXITCODE -ne 0) { throw 'Profilen går inte att öppna.' }
+                $laddad = $true
+            }
+            $rot = [Microsoft.Win32.Registry]::Users.OpenSubKey($namn, $true)
+            [void](Satt-Webbsparr $rot @())
+        } catch { Split-Path -Leaf $mapp }
+        finally {
+            if ($rot) { $rot.Dispose() }
+            if ($laddad) {
+                # Profilen måste stängas igen, annars kan kontot inte logga in normalt
+                for ($i = 0; $i -lt 10; $i++) {
+                    [GC]::Collect(); [GC]::WaitForPendingFinalizers()
+                    & reg.exe unload "HKU\$namn" *> $null
+                    if ($LASTEXITCODE -eq 0) { break }
+                    Start-Sleep -Milliseconds 300
+                }
+            }
+        }
+    }
 }
 
 # $atgard: 'extra' (ge $minuter extra idag), 'nollstall' eller 'avbrytpaus'. $namn '*' = den totala tiden.
@@ -1065,13 +1272,14 @@ function Webb-Data($konto) {
         Dator            = $env:COMPUTERNAME
         Konton           = $konton
         Konto            = $u
-        KontonMedGranser = @(Las-Konfig | ForEach-Object { $_.Anvandare })
+        KontonMedGranser = @(Las-Konfig | Where-Object { Har-Granser $_ } | ForEach-Object { $_.Anvandare })
         Admin            = [bool](Ar-Admin $u)
         Inloggningstider = Hamta-Inloggningstider $u
         Tjanst           = Tjanst-Status
         VarnaMinuter     = $varna
         TotalMinuter     = $totalMin
         Granser          = $granser
+        Webbplatser      = @($k.Webbplatser | Where-Object { $_ })
         Status           = @($idag.Program)
         Total            = $idag.Total
     }
@@ -1209,6 +1417,11 @@ function Hantera-Webbanrop($ctx, $S) {
                 if (-not (Las-Heltal $in.varna ([ref]$v)) -or $v -gt 60) { throw 'Varningstiden måste vara 0-60 minuter.' }
                 $lista = @(Kontrollera-Granser @($in.granser))
                 Spara-Granser $u $v $lista (Kontrollera-Total $in.total)
+                $svar = @{ ok = $true }
+            }
+            'POST /api/webbplatser' {
+                $u = Webb-Konto $in.konto -Kravs
+                Spara-Webbplatser $u @(Kontrollera-Webbplatser $in.webbplatser)
                 $svar = @{ ok = $true }
             }
             'POST /api/forbrukning' {
@@ -1350,6 +1563,7 @@ function Webb-Html {
   <nav role="tablist">
     <button role="tab" data-flik="status" aria-selected="true">Status idag</button>
     <button role="tab" data-flik="granser" aria-selected="false">Programgränser</button>
+    <button role="tab" data-flik="sidor" aria-selected="false">Webbplatser</button>
     <button role="tab" data-flik="tider" aria-selected="false">Inloggningstider</button>
     <button role="tab" data-flik="logg" aria-selected="false">Logg</button>
   </nav>
@@ -1388,6 +1602,15 @@ function Webb-Html {
     Tiden räknas en gång även om flera program är igång samtidigt.</p>
     <p class="dim liten">Paus efter 60 och Pausens längd 15 = efter en timmes spelande stängs programmet och går inte att starta på 15 minuter. 0 = ingen paus.
     Flera processnamn på samma rad (med komma) delar på tiden. Processnamnet hittar du i Aktivitetshanteraren &gt; Information.</p>
+  </section>
+
+  <section id="flik-sidor" class="flik" hidden>
+    <h2><label for="sidor">Spärrade webbplatser</label></h2>
+    <p class="dim liten">En adress per rad, till exempel <em>youtube.com</em>. Spärren gäller alltid, i Edge, Chrome och Firefox på det valda kontot.</p>
+    <textarea id="sidor" rows="10" spellcheck="false" autocapitalize="off" placeholder="youtube.com"></textarea>
+    <div class="knappar"><button id="sparaSidor" class="primar">Spara webbplatser</button></div>
+    <p class="dim liten">Är webbläsaren redan öppen behöver den startas om. Säkrast är att barnet loggar ut och in igen.
+    Appar påverkas inte, och andra webbläsare spärrar du under Programgränser. Så länge listan inte är tom går det inte att logga in med ett Microsoft-konto i Edge på barnets konto, eftersom Edge då struntar i spärren.</p>
   </section>
 
   <section id="flik-tider" class="flik" hidden>
@@ -1507,6 +1730,7 @@ table.granser input[type=number] { width: 5.5rem; }
 table.granser td.mitt { text-align: center; }
 input[type=checkbox] { width: 1.1rem; height: 1.1rem; accent-color: var(--accent); }
 .kort-tal { width: 5rem; }
+textarea { width: 100%; max-width: 40rem; box-sizing: border-box; padding: .6rem; font: inherit; color: inherit; background: var(--yta); border: 1px solid var(--linje); border-radius: 8px; }
 .knappar { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin: 0 0 .9rem; }
 .knappar.hoger { justify-content: flex-end; margin: 1rem 0 0; }
 .info { background: var(--varn-bg); color: var(--varn); border-radius: 8px; padding: .6rem .8rem; margin: 0 0 .8rem; }
@@ -1536,6 +1760,7 @@ function Webb-Js {
   let data = null;
   let konto = '';
   let granserAndrade = false;
+  let sidorAndrade = false;
   let statusTimer = null;
   let flik = 'status';
 
@@ -1610,6 +1835,7 @@ function Webb-Js {
       await api('POST', '/api/login', { losenord: $('#losen').value });
       $('#losen').value = '';
       granserAndrade = false;
+      sidorAndrade = false;
       await laddaData();
       visaApp();
     } catch (e) {
@@ -1636,6 +1862,7 @@ function Webb-Js {
     renderStatus(d.Status, d.Total);
     $('#tiderText').textContent = d.Inloggningstider;
     if (!granserAndrade) renderGranser(d);
+    if (!sidorAndrade) $('#sidor').value = d.Webbplatser.join('\n');
     renderGranserInfo(d);
   }
 
@@ -1822,6 +2049,14 @@ function Webb-Js {
     toast('Lagt till ' + valda.length + ' program. Glöm inte att spara.');
   });
 
+  // ---- Webbplatser ----
+  $('#sidor').addEventListener('input', () => { sidorAndrade = true; });
+  $('#sparaSidor').addEventListener('click', () => forsok(async () => {
+    await api('POST', '/api/webbplatser', { konto, webbplatser: $('#sidor').value });
+    sidorAndrade = false;
+    await laddaData();
+  }, 'Webbplatserna är sparade för ' + konto + '. Starta om webbläsaren om den är öppen.'));
+
   // ---- Inloggningstider ----
   for (let h = 0; h <= 23; h++) $('#tidFran').append(el('option', { value: String(h), textContent: String(h).padStart(2, '0') + ':00' }));
   for (let h = 1; h <= 24; h++) $('#tidTill').append(el('option', { value: String(h), textContent: String(h).padStart(2, '0') + ':00' }));
@@ -1849,16 +2084,16 @@ function Webb-Js {
   // ---- Konto ----
   $('#konto').addEventListener('change', (ev) => {
     const forra = konto;
-    if (granserAndrade && !confirm('Du har ändringar för ' + forra + ' som inte är sparade. Byta konto ändå?')) {
+    if ((granserAndrade || sidorAndrade) && !confirm('Du har ändringar för ' + forra + ' som inte är sparade. Byta konto ändå?')) {
       ev.target.value = forra;
       return;
     }
-    const andrade = granserAndrade;
-    granserAndrade = false;
+    const andrade = [granserAndrade, sidorAndrade];
+    granserAndrade = sidorAndrade = false;
     konto = ev.target.value;
     forsok(async () => {
       // Går bytet inte igenom visas fortfarande det förra kontots gränser, och då ska de inte sparas på det nya
-      try { await laddaData(); } catch (e) { konto = forra; $('#konto').value = forra; granserAndrade = andrade; throw e; }
+      try { await laddaData(); } catch (e) { konto = forra; $('#konto').value = forra; [granserAndrade, sidorAndrade] = andrade; throw e; }
     });
   });
 
@@ -2056,7 +2291,7 @@ function Bevaka-Konto($k, $st, $minne, $procs, $nu, [double]$delta) {
 # Startas av vakten (som SYSTEM).
 if ($Tjanst) {
     Sakra-Mappar
-    $minnen = @{}; $dag = ''
+    $minnen = @{}; $dag = ''; $sparrFel = @{}
     $senast = Get-Date
     Logga 'Bevakningen startad'
 
@@ -2089,9 +2324,12 @@ if ($Tjanst) {
                 if ($andrad) { Spara-Forbrukning $idag $alla }
             } finally { $las.Dispose() }
 
+            Uppdatera-Webbsparrar $konton $sparrFel
+
             # Status skrivs även utan gränser, så att det syns att bevakningen lever
             $sidor = @{}
             $status = @(foreach ($k in $konton) {
+                if (-not (Har-Granser $k)) { continue }
                 $st    = $alla[$k.Anvandare]
                 $total = Total-Info $k $st
                 $rader = @(foreach ($g in @($k.Granser)) { Program-Status $g $st $nu $total })
@@ -2463,6 +2701,7 @@ function Avinstallera-Allt {
     $w = Las-Json $WebbFil
     if ($w -and $w.Tumavtryck) { Remove-Item -LiteralPath "Cert:\LocalMachine\My\$($w.Tumavtryck)" -Force -ErrorAction SilentlyContinue }
     Stoppa-Bakgrund
+    $Script:SparrKvar = @(Ta-Bort-Alla-Webbsparrar)
     Unregister-ScheduledTask -TaskName $TjanstUppgift -Confirm:$false -ErrorAction SilentlyContinue
     Ta-Bort-Gammal-Tjanst
     Ta-Bort-Gamla-Uppgifter
@@ -2492,8 +2731,13 @@ if ($Installera -or $Avinstallera -or $NyttLosenord) {
         exit
     }
     if ($Avinstallera) {
-        if (-not (Fraga "Ta bort AppLimit-tjänsten, webbåtkomsten, alla programgränser och genvägarna?`r`n`r`nInloggningstider och kontotyp ändras inte.")) { exit 1 }
-        try { Avinstallera-Allt; Meddela 'AppLimit är avinstallerat.' }
+        if (-not (Fraga "Ta bort AppLimit-tjänsten, webbåtkomsten, alla programgränser, spärrade webbplatser och genvägarna?`r`n`r`nInloggningstider och kontotyp ändras inte.")) { exit 1 }
+        try {
+            Avinstallera-Allt
+            $txt = 'AppLimit är avinstallerat.'
+            if ($Script:SparrKvar.Count) { $txt += "`r`n`r`nSpärrade webbplatser gick inte att ta bort för: $($Script:SparrKvar -join ', ')." }
+            Meddela $txt
+        }
         catch { Meddela "Det gick inte: $($_.Exception.Message)" 'Error'; exit 1 }
         exit
     }
@@ -2671,6 +2915,7 @@ $Script:MenyKnappar = @{}
 foreach ($val in @(
         @{ Id = 'status'; Text = 'Status idag' },
         @{ Id = 'granser'; Text = 'Speltid och program' },
+        @{ Id = 'sidor'; Text = 'Webbplatser' },
         @{ Id = 'tider'; Text = 'Inloggningstider' },
         @{ Id = 'webb'; Text = 'Lösenord och webb' })) {
     $b = New-Object Windows.Forms.Button
@@ -2738,7 +2983,7 @@ function Sid-Rubrik([string]$rubrik, [string]$under) {
 function Luft([int]$hojd = 14, [string]$dock = 'Top') { $p = New-Object Windows.Forms.Panel; $p.Dock = $dock; $p.Height = $hojd; return $p }
 
 $Sidor = @{}
-foreach ($id in 'status', 'granser', 'tider', 'webb') {
+foreach ($id in 'status', 'granser', 'sidor', 'tider', 'webb') {
     $p = New-Object Windows.Forms.Panel
     $p.Dock = 'Fill'; $p.Visible = $false
     $Sidor[$id] = $p
@@ -2837,6 +3082,25 @@ $radGr.SetFlowBreak($btnSparaGr, $true)
 $radGr.Controls.Add($lblNot2)
 $Sidor.granser.Controls.AddRange(@($kortGr, $radGr, (Luft 16), $kortTotal,
     (Sid-Rubrik 'Speltid och program' 'Gäller kontot som är valt överst. Varje konto har sina egna gränser.')))
+
+# --- Sida: Webbplatser ---
+$txtSidor = New-Object Windows.Forms.TextBox
+$txtSidor.Multiline = $true; $txtSidor.AcceptsReturn = $true; $txtSidor.ScrollBars = 'Vertical'; $txtSidor.BorderStyle = 'None'
+$txtSidor.Dock = 'Fill'; $txtSidor.BackColor = Farg $Tema.Yta
+$txtSidor.Font = New-Object Drawing.Font('Consolas', 13)
+$kortS = Ny-Kort 24; $kortS.Dock = 'Fill'; $kortS.Controls.Add($txtSidor)
+
+$radS = Ny-Rad; $radS.Dock = 'Bottom'; $radS.Padding = New-Object Windows.Forms.Padding(0, 16, 0, 0)
+$btnSparaSidor = Ny-Knapp 'Spara webbplatser'
+$lblNot5 = Ny-Etikett ("Gäller Edge, Chrome och Firefox. Är webbläsaren redan öppen behöver den startas om. Säkrast är att barnet loggar ut och in igen. " +
+           "Appar påverkas inte, och andra webbläsare spärrar du under 'Speltid och program'. Så länge listan inte är tom går det inte att " +
+           "logga in med ett Microsoft-konto i Edge på barnets konto, eftersom Edge då struntar i spärren.") 10 -Dim -bredd 1000
+$lblNot5.Margin = New-Object Windows.Forms.Padding(0, 10, 0, 0)
+$radS.Controls.Add($btnSparaSidor)
+$radS.SetFlowBreak($btnSparaSidor, $true)
+$radS.Controls.Add($lblNot5)
+$Sidor.sidor.Controls.AddRange(@($kortS, $radS,
+    (Sid-Rubrik 'Spärrade webbplatser' 'En adress per rad, till exempel youtube.com. De är alltid spärrade på kontot som är valt överst.')))
 
 # --- Sida: Inloggningstider ---
 $txtTider = New-Object Windows.Forms.TextBox
@@ -2947,6 +3211,7 @@ $Script:SenasteTjanst = $null
 $Script:Fyller = $false
 $Script:LaddatKonto = ''          # kontot vars gränser visas i tabellen
 $Script:GranserAndrade = $false   # har något ändrats i tabellen sedan den fylldes?
+$Script:SidorAndrade = $false     # samma sak för webbplatserna
 
 function Valt-Konto { [string]$cmbKonto.SelectedItem }
 
@@ -3070,6 +3335,12 @@ function Ladda-Granser {
     $Script:GranserAndrade = $false
 }
 
+function Ladda-Sidor {
+    if (-not $Script:Data) { return }
+    $txtSidor.Text = @($Script:Data.Webbplatser | Where-Object { $_ }) -join "`r`n"
+    $Script:SidorAndrade = $false
+}
+
 function Visa-Logg($rader) {
     $f2 = New-Object Windows.Forms.Form
     $f2.Text = 'AppLimit - logg (senaste först)'
@@ -3116,12 +3387,12 @@ $cmbKonto.Add_SelectedIndexChanged({
     Atgard {
         $forra = $Script:LaddatKonto
         $grid.EndEdit() | Out-Null
-        $byt = (-not $Script:GranserAndrade) -or
-               (Fraga "Du har ändringar i speltiden för $forra som inte är sparade.`r`n`r`nByta konto ändå?")
+        $byt = (-not $Script:GranserAndrade -and -not $Script:SidorAndrade) -or
+               (Fraga "Du har ändringar för $forra som inte är sparade.`r`n`r`nByta konto ändå?")
         # Går bytet inte igenom väljs det förra kontot igen, så att dess gränser inte kan sparas på fel konto
         $klart = $false
         try {
-            if ($byt) { Ladda-Data; Uppdatera-Konto; Ladda-Granser; $klart = $true; Uppdatera-Status }
+            if ($byt) { Ladda-Data; Uppdatera-Konto; Ladda-Granser; Ladda-Sidor; $klart = $true; Uppdatera-Status }
         } finally {
             if (-not $klart) {
                 $Script:Fyller = $true
@@ -3135,6 +3406,17 @@ $cmbKonto.Add_SelectedIndexChanged({
 $grid.Add_CellValueChanged({ $Script:GranserAndrade = $true })
 $grid.Add_RowsRemoved({ $Script:GranserAndrade = $true })
 foreach ($n in $numTimmar, $numMin, $numVarna) { $n.Add_ValueChanged({ $Script:GranserAndrade = $true }) }
+
+$txtSidor.Add_TextChanged({ $Script:SidorAndrade = $true })
+$btnSparaSidor.Add_Click({
+    Atgard {
+        $u = Valt-Konto; if (-not $u) { return }
+        try { $null = @(Kontrollera-Webbplatser $txtSidor.Text) } catch { Meddela $_.Exception.Message 'Warning'; return }
+        $null = Anropa POST '/api/webbplatser' @{ konto = $u; webbplatser = $txtSidor.Text }
+        Ladda-Data; Ladda-Sidor
+        Meddela "Webbplatserna är sparade för $u. Starta om webbläsaren om den är öppen."
+    }
+})
 
 $btnTyp.Add_Click({
     Atgard {
@@ -3293,7 +3575,7 @@ $timer.Add_Tick({
 Visa-Sida 'status'
 $form.Add_Shown({
     Atgard {
-        Ladda-Data; Fyll-Konton; Uppdatera-Konto; Ladda-Granser; Uppdatera-Status
+        Ladda-Data; Fyll-Konton; Uppdatera-Konto; Ladda-Granser; Ladda-Sidor; Uppdatera-Status
     }
 })
 $form.Add_FormClosed({
