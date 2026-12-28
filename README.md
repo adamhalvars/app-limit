@@ -61,8 +61,8 @@ Inställningsfönstret körs alltså som en vanlig användare och ber tjänsten 
 
 `AppLimit-Setup.exe` byggs automatiskt av GitHub Actions ([release.yml](.github/workflows/release.yml)) från `AppLimit.ps1`, med skriptet [build/Bygg-Exe.ps1](build/Bygg-Exe.ps1):
 
-1. Ändra `$Version` i `AppLimit.ps1`, t.ex. till `2.8`, och pusha.
-2. Skapa en ny release under [Releases](https://github.com/adamhalvars/app-limit/releases) med taggen `v2.8` och publicera den.
+1. Ändra `$Version` i `AppLimit.ps1`, t.ex. till `2.7`, och pusha.
+2. Skapa en ny release under [Releases](https://github.com/adamhalvars/app-limit/releases) med taggen `v2.7` och publicera den.
 3. GitHub bygger installeraren och lägger in den i releasen inom några minuter.
 
 Den går också att bygga lokalt (ingen administratör behövs). Filen hamnar i `dist\`:
