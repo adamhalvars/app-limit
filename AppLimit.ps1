@@ -2,7 +2,7 @@
   AppLimit - föräldrakontroll för lokala Windows-konton
   =====================================================
   * Inloggningstider (vilka klockslag kontot får logga in)
-  * Tidsgräns per program och dag
+  * Tidsgräns per program och dag, med egna gränser för varje konto
   * Tvingad paus efter en viss tids spelande
   * Kontotyp (standard/administratör)
   * "Min tid" - fönster där vem som helst kan se hur mycket tid som är kvar
@@ -22,6 +22,7 @@
 
   Lägen: (inget)       inställningsfönstret (klient till tjänsten)
          -Visa         "Min tid"
+         -VisaWebb     "Min tid" som webbsida, för den som är inloggad
          -Installera   installera/uppdatera (admin)
          -Avinstallera avinstallera (admin)
          -NyttLosenord sätt ett nytt adminlösenord (admin)
@@ -30,10 +31,10 @@
          -Tjanst       bevakningen (startas av vakten)
          -Server       lokalt API och webbåtkomst (startas av vakten)
 #>
-param([switch]$Tjanst, [switch]$Server, [switch]$Webb, [switch]$Visa,
+param([switch]$Tjanst, [switch]$Server, [switch]$Webb, [switch]$Visa, [switch]$VisaWebb,
       [switch]$Installera, [switch]$Avinstallera, [switch]$NyttLosenord, [switch]$Vard)
 
-$Version    = '2.5'
+$Version    = '2.6'
 $IngenGrans = 1440                                           # Min/dag = 1440 (visas tomt) = ingen egen gräns, bara totaltiden
 
 # ------------------------------------------------------------------ Sökvägar
@@ -48,10 +49,11 @@ $DataMapp   = Join-Path $env:ProgramData 'AppLimit'          # bara admin
 $KonfigFil  = Join-Path $DataMapp 'config.json'
 $DataFil    = Join-Path $DataMapp 'forbrukning.json'
 $LoggFil    = Join-Path $DataMapp 'logg.txt'
+$LasFil     = Join-Path $DataMapp 'data.las'                # låses medan config.json och forbrukning.json ändras
 $WebbFil    = Join-Path $DataMapp 'webb.json'                # adminlösenord (hash), webbåtkomst på/av, port, certifikat
 $StatusMapp = Join-Path $env:ProgramData 'AppLimitStatus'    # alla får läsa
 $StatusFil  = Join-Path $StatusMapp 'status.json'
-$MinTidFil  = Join-Path $StatusMapp 'min-tid.html'           # "Min tid" som webbsida
+$MinTidFil  = Join-Path $StatusMapp 'min-tid.html'           # "Min tid" som webbsida: ett kontos sida, eller val av konto om flera har gränser
 $Uppgift    = 'AppLimit'                                     # schemalagda uppgifter i version 1 (tas bort vid uppdatering)
 $WebbUppgift = 'AppLimitWebb'
 $WebbRegel  = 'AppLimit-Webb'                                # brandväggsregel
@@ -80,7 +82,7 @@ function Sakra-Mappar {
 function Spara-Json($obj, $fil) {
     $mapp = Split-Path -Parent $fil
     if (-not (Test-Path -LiteralPath $mapp)) { Sakra-Mappar }
-    ConvertTo-Json -InputObject $obj -Depth 5 | Set-Content -LiteralPath $fil -Encoding UTF8
+    ConvertTo-Json -InputObject $obj -Depth 8 | Set-Content -LiteralPath $fil -Encoding UTF8
 }
 
 function Till-Hash($obj, [switch]$Tal) {
@@ -96,12 +98,47 @@ function Till-Tid($v) {
     return [datetime]::Parse([string]$v, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind)
 }
 
-# Dagens tillstånd: använd tid, sammanhängande tid, pauser
-function Las-Tillstand($datum) {
+# Bevakningen och servern är två processer som ändrar samma filer. Låset gör att den ena inte skriver över
+# den andras ändring (t.ex. extra tid). Filen ligger i datamappen, så ett standardkonto kan inte hålla låset.
+function Ta-Las {
+    if (-not (Test-Path -LiteralPath $DataMapp)) { Sakra-Mappar }
+    $slut = (Get-Date).AddSeconds(15)
+    while ($true) {
+        try { return [IO.File]::Open($LasFil, 'OpenOrCreate', 'ReadWrite', 'None') }
+        catch {
+            if ((Get-Date) -gt $slut) { throw 'AppLimit är upptaget just nu. Försök igen om en stund.' }
+            Start-Sleep -Milliseconds 50
+        }
+    }
+}
+
+# Gränserna för alla konton: en lista med Anvandare, VarnaMinuter, TotalMinuter och Granser.
+# Till och med version 2.5 fanns bara ett konto, direkt i filens rot.
+function Las-Konfig {
+    $k = Las-Json $KonfigFil
+    if (-not $k) { return }
+    $lista = $(if ($k.PSObject.Properties['Konton']) { @($k.Konton) } else { @($k) })
+    foreach ($e in $lista) {
+        if (-not $e -or -not $e.Anvandare) { continue }
+        [pscustomobject]@{
+            Anvandare    = [string]$e.Anvandare
+            VarnaMinuter = $(if ($null -ne $e.VarnaMinuter) { [int]$e.VarnaMinuter } else { 5 })
+            TotalMinuter = $(if ($null -ne $e.TotalMinuter) { [int]$e.TotalMinuter } else { 0 })
+            Granser      = @(@($e.Granser) | Where-Object { $_ })
+        }
+    }
+}
+
+# Ett kontos gränser, eller $null om kontot inte har några
+function Konto-Konfig($anv) { Las-Konfig | Where-Object { $_.Anvandare -eq $anv } | Select-Object -First 1 }
+
+function Spara-Konfig($lista) { Spara-Json ([pscustomobject]@{ Konton = @($lista) }) $KonfigFil }
+
+# Ett kontos tillstånd idag: använd tid, sammanhängande tid, pauser
+function Nytt-Tillstand($d = $null) {
     # Total = sekunder idag då minst ett program med gräns var igång (räknas en gång även om flera körs)
     $st = @{ Sekunder = @{}; Sammanhang = @{}; SenastIgang = @{}; PausSlut = @{}; Total = 0.0 }
-    $d = Las-Json $DataFil
-    if ($d -and $d.Datum -eq $datum) {
+    if ($d) {
         if ($null -ne $d.Total) { $st.Total = [double]$d.Total }
         $st.Sekunder    = Till-Hash $d.Sekunder -Tal
         $st.Sammanhang  = Till-Hash $d.Sammanhang -Tal
@@ -111,10 +148,43 @@ function Las-Tillstand($datum) {
     return $st
 }
 
-function Spara-Tillstand($datum, $st) {
-    Spara-Json ([pscustomobject]@{
-        Datum = $datum; Sekunder = $st.Sekunder; Sammanhang = $st.Sammanhang
-        SenastIgang = $st.SenastIgang; PausSlut = $st.PausSlut; Total = [double]$st.Total }) $DataFil
+# Alla kontons tillstånd: kontonamn -> tillstånd. Tomt om filen är från en annan dag.
+function Las-Forbrukning($datum) {
+    $alla = @{}
+    $d = Las-Json $DataFil
+    if ($d -and $d.Datum -eq $datum) {
+        if ($d.PSObject.Properties['Konton']) {
+            foreach ($p in $d.Konton.PSObject.Properties) { $alla[$p.Name] = Nytt-Tillstand $p.Value }
+        } else {
+            # Version 2.5: förbrukningen hör till det enda kontot i config.json
+            $forsta = Las-Konfig | Select-Object -First 1
+            if ($forsta) { $alla[$forsta.Anvandare] = Nytt-Tillstand $d }
+        }
+    }
+    return $alla
+}
+
+function Spara-Forbrukning($datum, $alla) {
+    Spara-Json ([pscustomobject]@{ Datum = $datum; Konton = $alla }) $DataFil
+}
+
+function Las-Tillstand($datum, $anv) {
+    $alla = Las-Forbrukning $datum
+    if ($alla.ContainsKey($anv)) { return $alla[$anv] }
+    return (Nytt-Tillstand)
+}
+
+# Gör om filerna från version 2.5. Förbrukningen först: den behöver kontonamnet i den gamla config.json.
+function Uppgradera-Data {
+    $las = Ta-Las
+    try {
+        $k = Las-Json $KonfigFil
+        if (-not $k -or $k.PSObject.Properties['Konton']) { return }
+        $idag = (Get-Date).ToString('yyyy-MM-dd')
+        Spara-Forbrukning $idag (Las-Forbrukning $idag)
+        Spara-Konfig @(Las-Konfig)
+        Logga 'Inställningarna är uppgraderade: varje konto kan nu ha egna gränser'
+    } finally { $las.Dispose() }
 }
 
 function Logga($text) {
@@ -365,6 +435,52 @@ function Tid-Text([int]$min) {
     return "$min min"
 }
 
+# Varje konto med gränser har en egen sida. (Tecken som inte går i filnamn är inte tillåtna i kontonamn heller.)
+function Min-Tid-Sokvag($anv) { Join-Path $StatusMapp "min-tid-$anv.html" }
+
+# Sidan där man väljer konto. $konton: namnen på dem som har gränser.
+function Min-Tid-Val-Html($konton) {
+    $lankar = @(foreach ($n in $konton) {
+        '<li><a href="{0}">{1}</a></li>' -f [Uri]::EscapeDataString("min-tid-$n.html"), [Net.WebUtility]::HtmlEncode($n)
+    }) -join "`n"
+    $text = $(if ($lankar) { "<h1>Vem är du?</h1>`n<ul>`n$lankar`n</ul>" } else { '<h1>Min tid</h1><p>Inga gränser är inställda.</p>' })
+@"
+<!DOCTYPE html>
+<html lang="sv">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Min tid</title>
+<style>
+:root { --bg:#f4f5f7; --yta:#fff; --text:#1c2230; --linje:#dfe3e8; color-scheme: light dark; }
+@media (prefers-color-scheme: dark) { :root { --bg:#13161b; --yta:#1d2229; --text:#e5e8ec; --linje:#343b46; } }
+body { margin:0; background:var(--bg); color:var(--text); font:16px/1.45 system-ui, "Segoe UI", sans-serif; }
+main { max-width: 760px; margin: 0 auto; padding: 1.5rem 1rem; }
+ul { list-style:none; margin:0; padding:0; display:grid; gap:.8rem; }
+a { display:block; background:var(--yta); border:1px solid var(--linje); border-radius:14px; padding:1rem 1.1rem;
+    color:inherit; font-size:1.3rem; font-weight:600; text-decoration:none; overflow-wrap:anywhere; }
+</style>
+</head>
+<body><main>
+$text
+</main></body>
+</html>
+"@
+}
+
+# Skriver Min tid-sidorna. $sidor: kontonamn -> html. Sidor för konton utan gränser tas bort.
+function Skriv-Min-Tid($sidor) {
+    $utf8 = New-Object Text.UTF8Encoding $false
+    $namn = @($sidor.Keys | Sort-Object)
+    foreach ($n in $namn) { [IO.File]::WriteAllText((Min-Tid-Sokvag $n), $sidor[$n], $utf8) }
+    # Med ett enda konto visas dess tid direkt, som i tidigare versioner
+    $start = $(if ($namn.Count -eq 1) { $sidor[$namn[0]] } else { Min-Tid-Val-Html $namn })
+    [IO.File]::WriteAllText($MinTidFil, $start, $utf8)
+    $behall = @($namn | ForEach-Object { "min-tid-$_.html" })
+    Get-ChildItem -LiteralPath $StatusMapp -Filter 'min-tid-*.html' -File |
+        Where-Object { $behall -notcontains $_.Name } | Remove-Item -Force -ErrorAction SilentlyContinue
+}
+
 # "Min tid" som webbsida. Skrivs av bevakningen till en mapp som alla konton får läsa.
 function Min-Tid-Html($anv, $program, $inloggSlut, $nu, $total = $null) {
     $sv = [Globalization.CultureInfo]::GetCultureInfo('sv-SE')
@@ -512,10 +628,9 @@ function Gruppmedlemmar($sid) {
 function Lokala-Konton { @(Get-LocalUser | Where-Object Enabled | Select-Object -ExpandProperty Name) }
 function Ar-Admin($anv) { (Gruppmedlemmar $AdminSid) -contains $anv }
 
-# Kontot som ska väljas från början: det som har gränser, annars första standardkontot
+# Kontot som ska väljas från början: det första som har gränser, annars första standardkontot
 function Standard-Konto($konton) {
-    $k = Las-Json $KonfigFil
-    if ($k -and $k.Anvandare -and ($konton -contains $k.Anvandare)) { return [string]$k.Anvandare }
+    foreach ($k in @(Las-Konfig)) { if ($konton -contains $k.Anvandare) { return $k.Anvandare } }
     $admins = Gruppmedlemmar $AdminSid
     $f = $konton | Where-Object { $admins -notcontains $_ } | Select-Object -First 1
     if (-not $f) { $f = $konton | Where-Object { $_ -ne $env:USERNAME } | Select-Object -First 1 }
@@ -642,35 +757,56 @@ function Kontrollera-Total($v) {
     return $t
 }
 
+# Sparar ett kontos gränser. De andra kontona ändras inte. Utan både program och totaltid tas kontot bort ur listan.
 function Spara-Granser($anv, [int]$varna, $lista, [int]$total = 0) {
     Sakra-Mappar
-    Spara-Json ([pscustomobject]@{ Anvandare = $anv; VarnaMinuter = $varna; TotalMinuter = $total; Granser = @($lista) }) $KonfigFil
-    $txt = "Programgränser sparade för $anv ($(@($lista).Count) st"
+    $lista = @($lista | Where-Object { $_ })
+    $ny = [pscustomobject]@{ Anvandare = [string]$anv; VarnaMinuter = $varna; TotalMinuter = $total; Granser = $lista }
+    $behall = ($lista.Count -gt 0 -or $total -gt 0)
+    $las = Ta-Las
+    try {
+        # En fil som inte går att läsa får inte skrivas över: då försvinner de andra kontonas gränser
+        if ((Test-Path -LiteralPath $KonfigFil) -and -not (Las-Json $KonfigFil)) {
+            throw "Inställningsfilen går inte att läsa ($KonfigFil). Inget har sparats."
+        }
+        $fanns = $false
+        $alla = @(foreach ($k in @(Las-Konfig)) {
+            if ($k.Anvandare -ne $anv) { $k }
+            else { $fanns = $true; if ($behall) { $ny } }
+        })
+        if ($behall -and -not $fanns) { $alla += $ny }
+        Spara-Konfig $alla
+    } finally { $las.Dispose() }
+    if (-not $behall) { Logga "Programgränserna borttagna för $anv"; return }
+    $txt = "Programgränser sparade för $anv ($($lista.Count) st"
     if ($total -gt 0) { $txt += ", totalt $(Tid-Text $total) per dag" }
     Logga "$txt)"
 }
 
 # $atgard: 'extra' (ge $minuter extra idag), 'nollstall' eller 'avbrytpaus'. $namn '*' = den totala tiden.
-function Andra-Forbrukning($namn, $atgard, [int]$minuter = 0) {
+function Andra-Forbrukning($anv, $namn, $atgard, [int]$minuter = 0) {
     $idag = (Get-Date).ToString('yyyy-MM-dd')
-    $st = Las-Tillstand $idag
-    if ($namn -eq '*') {
-        switch ($atgard) {
-            'extra'     { $st.Total = [math]::Max(0.0, [double]$st.Total - $minuter * 60); $txt = "Gav $minuter min extra på den totala tiden" }
-            'nollstall' { $st.Total = 0.0; $txt = 'Nollställde den totala tiden' }
-            default     { throw 'Den totala tiden har ingen paus.' }
+    $las = Ta-Las
+    try {
+        $alla = Las-Forbrukning $idag
+        if (-not $alla.ContainsKey($anv)) { $alla[$anv] = Nytt-Tillstand }
+        $st = $alla[$anv]
+        if ($namn -eq '*') {
+            switch ($atgard) {
+                'extra'     { $st.Total = [math]::Max(0.0, [double]$st.Total - $minuter * 60); $txt = "Gav $anv $minuter min extra på den totala tiden" }
+                'nollstall' { $st.Total = 0.0; $txt = "Nollställde den totala tiden för $anv" }
+                default     { throw 'Den totala tiden har ingen paus.' }
+            }
+        } else {
+            switch ($atgard) {
+                'extra'      { $st.Sekunder[$namn] = [math]::Max(0.0, [double]$st.Sekunder[$namn] - $minuter * 60); $txt = "Gav $anv $minuter min extra på $namn" }
+                'nollstall'  { $st.Sekunder[$namn] = 0.0; $txt = "Nollställde $namn för $anv" }
+                'avbrytpaus' { $st.PausSlut.Remove($namn); $st.Sammanhang[$namn] = 0.0; $txt = "Avbröt paus i $namn för $anv" }
+                default      { throw 'Okänd åtgärd.' }
+            }
         }
-        Spara-Tillstand $idag $st
-        Logga $txt
-        return
-    }
-    switch ($atgard) {
-        'extra'      { $st.Sekunder[$namn] = [math]::Max(0.0, [double]$st.Sekunder[$namn] - $minuter * 60); $txt = "Gav $minuter min extra på $namn" }
-        'nollstall'  { $st.Sekunder[$namn] = 0.0; $txt = "Nollställde $namn" }
-        'avbrytpaus' { $st.PausSlut.Remove($namn); $st.Sammanhang[$namn] = 0.0; $txt = "Avbröt paus för $namn" }
-        default      { throw 'Okänd åtgärd.' }
-    }
-    Spara-Tillstand $idag $st
+        Spara-Forbrukning $idag $alla
+    } finally { $las.Dispose() }
     Logga $txt
 }
 
@@ -709,19 +845,17 @@ function Program-Status($g, $st, $nu, $total) {
     }
 }
 
-# Status idag: @{ Total = ...; Program = @(...) }
-function Status-Idag {
-    $k = Las-Json $KonfigFil
+# Ett kontos status idag: @{ Total = ...; Program = @(...) }. $k = kontots gränser ($null = inga).
+function Status-Idag($k) {
+    if (-not $k) { return [pscustomobject]@{ Total = $null; Program = @() } }
     $nu = Get-Date
-    $st = Las-Tillstand $nu.ToString('yyyy-MM-dd')
+    $st = Las-Tillstand $nu.ToString('yyyy-MM-dd') $k.Anvandare
     $total = Total-Info $k $st
     [pscustomobject]@{
         Total   = $total
         Program = @(foreach ($g in @($k.Granser)) { if ($g) { Program-Status $g $st $nu $total } })
     }
 }
-
-function Status-Rader { (Status-Idag).Program }
 
 # Tjänsten och bevakningen. Bevakningen skriver status.json var 10:e sekund, så en gammal fil betyder att den har stannat.
 function Tjanst-Status {
@@ -916,12 +1050,10 @@ function Korande-Program($anv) {
 function Webb-Data($konto) {
     $konton = @(Lokala-Konton)
     $u = Webb-Konto $konto
-    $k = Las-Json $KonfigFil
-    $varna = 5
-    if ($k -and $null -ne $k.VarnaMinuter) { $varna = [int]$k.VarnaMinuter }
-    $totalMin = 0
-    if ($k -and $null -ne $k.TotalMinuter) { $totalMin = [int]$k.TotalMinuter }
-    $idag = Status-Idag
+    $k = Konto-Konfig $u
+    $varna = 5; $totalMin = 0
+    if ($k) { $varna = $k.VarnaMinuter; $totalMin = $k.TotalMinuter }
+    $idag = Status-Idag $k
     $granser = @(foreach ($g in @($k.Granser)) {
         if ($g) {
             [pscustomobject]@{ Aktiv = [bool]$g.Aktiv; Namn = [string]$g.Namn; Processer = (@($g.Processer) -join ', ')
@@ -933,7 +1065,7 @@ function Webb-Data($konto) {
         Dator            = $env:COMPUTERNAME
         Konton           = $konton
         Konto            = $u
-        GranserForKonto  = $(if ($k) { [string]$k.Anvandare } else { '' })
+        KontonMedGranser = @(Las-Konfig | ForEach-Object { $_.Anvandare })
         Admin            = [bool](Ar-Admin $u)
         Inloggningstider = Hamta-Inloggningstider $u
         Tjanst           = Tjanst-Status
@@ -1035,7 +1167,7 @@ function Hantera-Webbanrop($ctx, $S) {
     try {
         switch ("$metod $vag") {
             'GET /api/data'      { $svar = Webb-Data (Query-Varde $req 'konto') }
-            'GET /api/status'    { $idag = Status-Idag; $svar = [pscustomobject]@{ Status = @($idag.Program); Total = $idag.Total; Tjanst = Tjanst-Status } }
+            'GET /api/status'    { $idag = Status-Idag (Konto-Konfig (Webb-Konto (Query-Varde $req 'konto'))); $svar = [pscustomobject]@{ Status = @($idag.Program); Total = $idag.Total; Tjanst = Tjanst-Status } }
             'GET /api/processer' { $svar = [pscustomobject]@{ Program = @(Korande-Program (Webb-Konto (Query-Varde $req 'konto') -Kravs)) } }
             'GET /api/logg' {
                 $rader = @()
@@ -1080,7 +1212,8 @@ function Hantera-Webbanrop($ctx, $S) {
                 $svar = @{ ok = $true }
             }
             'POST /api/forbrukning' {
-                $k = Las-Json $KonfigFil
+                $u = Webb-Konto $in.konto -Kravs
+                $k = Konto-Konfig $u
                 $namn = [string]$in.namn
                 if ($namn -eq '*') {
                     if (-not $k -or [int]$k.TotalMinuter -le 0) { throw 'Ingen total tid är inställd.' }
@@ -1089,7 +1222,7 @@ function Hantera-Webbanrop($ctx, $S) {
                 if ($in.atgard -eq 'extra' -and (-not (Las-Heltal $in.minuter ([ref]$m)) -or $m -lt 1 -or $m -gt 240)) {
                     throw 'Ogiltigt antal minuter.'
                 }
-                Andra-Forbrukning $namn ([string]$in.atgard) $m
+                Andra-Forbrukning $u $namn ([string]$in.atgard) $m
                 $svar = @{ ok = $true }
             }
             # --- Bara från inställningsfönstret på datorn ---
@@ -1223,7 +1356,7 @@ function Webb-Html {
 
   <section id="flik-status" class="flik">
     <div id="statusLista" class="programLista"></div>
-    <p class="dim liten">Uppdateras var 5:e sekund. Extra tid gäller bara idag. All förbrukning nollställs vid midnatt.</p>
+    <p class="dim liten">Uppdateras var 5:e sekund. Visar det valda kontot. Extra tid gäller bara idag. All förbrukning nollställs vid midnatt.</p>
   </section>
 
   <section id="flik-granser" class="flik" hidden>
@@ -1507,7 +1640,9 @@ function Webb-Js {
   }
 
   async function uppdateraStatus() {
-    const s = await api('GET', '/api/status');
+    const vem = konto;
+    const s = await api('GET', '/api/status?konto=' + encodeURIComponent(vem));
+    if (vem !== konto) return;   // kontot byttes medan svaret var på väg
     renderStatus(s.Status, s.Total);
     renderTjanst(s.Tjanst);
   }
@@ -1587,7 +1722,7 @@ function Webb-Js {
     if (atgard === 'nollstall' && !confirm('Nollställa dagens använda tid för ' + namn + '?')) return;
     const klar = { extra: minuter + ' min extra till ' + namn + '.', nollstall: namn + ' är nollställt.', avbrytpaus: 'Pausen för ' + namn + ' är avbruten.' }[atgard];
     await forsok(async () => {
-      await api('POST', '/api/forbrukning', { namn: id, atgard, minuter });
+      await api('POST', '/api/forbrukning', { konto, namn: id, atgard, minuter });
       await uppdateraStatus();
     }, klar);
   }
@@ -1628,8 +1763,9 @@ function Webb-Js {
 
   function renderGranserInfo(d) {
     const info = $('#granserInfo');
-    if (d.GranserForKonto && d.GranserForKonto !== d.Konto) {
-      info.textContent = 'Programgränserna gäller just nu kontot ' + d.GranserForKonto + '. Om du sparar här flyttas de till ' + d.Konto + '.';
+    const andra = d.KontonMedGranser.filter((n) => n !== d.Konto);
+    if (!d.KontonMedGranser.includes(d.Konto) && andra.length) {
+      info.textContent = d.Konto + ' har inga gränser ännu. Det du sparar här gäller bara ' + d.Konto + ' och ändrar inget för ' + andra.join(', ') + '.';
       info.hidden = false;
     } else {
       info.hidden = true;
@@ -1712,8 +1848,18 @@ function Webb-Js {
 
   // ---- Konto ----
   $('#konto').addEventListener('change', (ev) => {
+    const forra = konto;
+    if (granserAndrade && !confirm('Du har ändringar för ' + forra + ' som inte är sparade. Byta konto ändå?')) {
+      ev.target.value = forra;
+      return;
+    }
+    const andrade = granserAndrade;
+    granserAndrade = false;
     konto = ev.target.value;
-    forsok(laddaData);
+    forsok(async () => {
+      // Går bytet inte igenom visas fortfarande det förra kontots gränser, och då ska de inte sparas på det nya
+      try { await laddaData(); } catch (e) { konto = forra; $('#konto').value = forra; granserAndrade = andrade; throw e; }
+    });
   });
 
   $('#bytTyp').addEventListener('click', () => {
@@ -1759,6 +1905,7 @@ function Webb-Js {
 if ($Vard) {
     Sakra-Mappar
     $LoggTillagg = '  [vakt]'
+    try { Uppgradera-Data } catch { Logga "Kunde inte uppgradera inställningarna: $($_.Exception.Message)" }
     $barn = @{}; $startad = @{}; $vantaTill = @{}
     Logga "Vakten startad (AppLimit $Version)"
     while ($true) {
@@ -1786,14 +1933,130 @@ if ($Vard) {
 }
 
 # ================================================================== BEVAKNING
+function Skicka($anv, $text) {
+    $msgExe = Join-Path $env:SystemRoot 'System32\msg.exe'
+    if (Test-Path $msgExe) { & $msgExe $anv /TIME:60 $text *> $null }
+}
+function Stoppa($lista) { foreach ($p in $lista) { try { Stop-Process -Id $p.Id -Force -ErrorAction Stop } catch { } } }
+
+# Ett varv för ett konto: räknar tid, varnar och stoppar program. Ändrar $st (kontots tillstånd idag) och
+# $minne (vad som redan har meddelats). Returnerar $true om $st har ändrats.
+#   $k = kontots gränser, $procs = kontots processer, $delta = sekunder sedan förra varvet
+function Bevaka-Konto($k, $st, $minne, $procs, $nu, [double]$delta) {
+    $anvNamn = $k.Anvandare
+    $andrad  = $false
+    $varna   = $k.VarnaMinuter
+    # Total tid för alla program tillsammans (0 = ingen totalgräns)
+    $totalGrans = [double]$k.TotalMinuter * 60
+    $harTotal   = ($totalGrans -gt 0)
+    $totalSlut  = ($harTotal -and [double]$st.Total -ge $totalGrans)
+    $raknade    = $false          # har något program räknat tid det här varvet?
+    $igang      = @()             # träffar för alla aktiva gränser, ifall totaltiden tar slut nu
+
+    foreach ($g in @($k.Granser)) {
+        if (-not $g) { continue }
+        $namn      = [string]$g.Namn
+        $grans     = [double]$g.Minuter * 60
+        $egen      = ([int]$g.Minuter -lt $IngenGrans)
+        $pausEfter = [double]$g.PausEfter * 60
+        $pausLangd = [double]$g.PausLangd * 60
+        $harPaus   = ($pausEfter -gt 0 -and $pausLangd -gt 0)
+        $anv       = [double]$st.Sekunder[$namn]
+
+        # Är en paus slut?
+        $pausSlut = $null
+        if ($st.PausSlut[$namn]) {
+            $pausSlut = Till-Tid $st.PausSlut[$namn]
+            if ($nu -ge $pausSlut) {
+                $st.PausSlut.Remove($namn); $st.Sammanhang[$namn] = 0.0
+                $pausSlut = $null; $andrad = $true
+            }
+        }
+
+        if (-not $g.Aktiv) { continue }
+        $namnLista = @($g.Processer | ForEach-Object { ([string]$_).Trim() -replace '\.exe$', '' } | Where-Object { $_ })
+        $traffar   = @($procs | Where-Object { $namnLista -contains $_.ProcessName })
+        if ($traffar.Count -eq 0) { continue }
+        $igang += $traffar
+        $kanMeddela = (-not $minne.Stoppad[$namn]) -or (($nu - $minne.Stoppad[$namn]).TotalSeconds -gt 60)
+
+        if ($totalSlut) {
+            Stoppa $traffar
+            if ($kanMeddela) { Skicka $anvNamn "Den totala tiden för idag är slut. $namn stängs."; $minne.Stoppad[$namn] = $nu }
+        }
+        elseif ($pausSlut) {
+            Stoppa $traffar
+            if ($kanMeddela) { Skicka $anvNamn ("Paus! $namn kan startas igen kl. {0:HH:mm}." -f $pausSlut); $minne.Stoppad[$namn] = $nu }
+        }
+        elseif ($anv -ge $grans) {
+            Stoppa $traffar
+            if ($kanMeddela) { Skicka $anvNamn "Tiden för $namn är slut för idag."; Logga "Stoppade $namn för $anvNamn (dagens tid slut)"; $minne.Stoppad[$namn] = $nu }
+        }
+        else {
+            # Har programmet varit avstängt minst lika länge som pausen? Då räknas det som paus.
+            if ($harPaus -and $st.SenastIgang[$namn]) {
+                if (($nu - (Till-Tid $st.SenastIgang[$namn])).TotalSeconds -ge $pausLangd) { $st.Sammanhang[$namn] = 0.0 }
+            }
+            $anv += $delta
+            $samm = [double]$st.Sammanhang[$namn] + $delta
+            $st.Sekunder[$namn] = $anv; $st.Sammanhang[$namn] = $samm
+            $st.SenastIgang[$namn] = $nu.ToString('o'); $andrad = $true
+            $raknade = $true
+
+            if ($anv -ge $grans) {
+                Stoppa $traffar
+                Skicka $anvNamn "Tiden för $namn är slut för idag."
+                Logga "Stoppade $namn för $anvNamn (dagens tid slut)"; $minne.Stoppad[$namn] = $nu
+            }
+            elseif ($harPaus -and $samm -ge $pausEfter) {
+                $ps = $nu.AddSeconds($pausLangd)
+                $st.PausSlut[$namn] = $ps.ToString('o')
+                Stoppa $traffar
+                Skicka $anvNamn ("Dags för paus! $namn kan startas igen kl. {0:HH:mm}." -f $ps)
+                Logga ("Paus i $namn för $anvNamn till {0:HH:mm}" -f $ps); $minne.Stoppad[$namn] = $nu
+            }
+            else {
+                # Varna för programmets egen gräns, om den tar slut före den totala tiden
+                $kvarDag   = $grans - $anv
+                $kvarTotal = $(if ($harTotal) { $totalGrans - [double]$st.Total - $delta } else { [double]::MaxValue })
+                if ($egen -and $kvarDag -le $varna * 60 -and $kvarDag -le $kvarTotal) {
+                    if (-not $minne.Varnad["dag:$namn"]) { Skicka $anvNamn "$($namn): $([math]::Ceiling($kvarDag / 60)) minuter kvar idag."; $minne.Varnad["dag:$namn"] = $true }
+                } elseif ($kvarDag -gt $varna * 60) { $minne.Varnad["dag:$namn"] = $false }
+
+                if ($harPaus) {
+                    $tillPaus = $pausEfter - $samm
+                    if ($tillPaus -le $varna * 60 -and $tillPaus -lt [math]::Min($kvarDag, $kvarTotal)) {
+                        if (-not $minne.Varnad["paus:$namn"]) { Skicka $anvNamn "$($namn): paus om $([math]::Ceiling($tillPaus / 60)) minuter."; $minne.Varnad["paus:$namn"] = $true }
+                    } else { $minne.Varnad["paus:$namn"] = $false }
+                }
+            }
+        }
+    }
+
+    # Den totala tiden räknas en gång per varv, även om flera program var igång samtidigt
+    if ($harTotal -and $raknade) {
+        $st.Total = [double]$st.Total + $delta; $andrad = $true
+        $kvarTotal = $totalGrans - [double]$st.Total
+        if ($kvarTotal -le 0) {
+            Stoppa $igang
+            Skicka $anvNamn 'Den totala tiden för idag är slut. Programmen stängs.'
+            Logga "Stoppade alla program för $anvNamn (den totala tiden är slut)"
+            foreach ($g in @($k.Granser)) { if ($g) { $minne.Stoppad[[string]$g.Namn] = $nu } }
+        }
+        elseif ($kvarTotal -le $varna * 60) {
+            if (-not $minne.Varnad['total']) { Skicka $anvNamn "$([math]::Ceiling($kvarTotal / 60)) minuter kvar av dagens totala tid."; $minne.Varnad['total'] = $true }
+        }
+        else { $minne.Varnad['total'] = $false }
+    }
+    elseif ($harTotal -and ($totalGrans - [double]$st.Total) -gt $varna * 60) { $minne.Varnad['total'] = $false }   # t.ex. efter extra tid
+
+    return $andrad
+}
+
 # Startas av vakten (som SYSTEM).
 if ($Tjanst) {
-    $msgExe = Join-Path $env:SystemRoot 'System32\msg.exe'
-    function Skicka($anv, $text) { if (Test-Path $msgExe) { & $msgExe $anv /TIME:60 $text *> $null } }
-    function Stoppa($lista) { foreach ($p in $lista) { try { Stop-Process -Id $p.Id -Force -ErrorAction Stop } catch { } } }
-
     Sakra-Mappar
-    $varnad = @{}; $stoppad = @{}; $dag = ''
+    $minnen = @{}; $dag = ''
     $senast = Get-Date
     Logga 'Bevakningen startad'
 
@@ -1804,136 +2067,41 @@ if ($Tjanst) {
             $delta = ($nu - $senast).TotalSeconds
             $senast = $nu
             if ($delta -lt 0 -or $delta -gt 60) { $delta = 10 }   # t.ex. efter viloläge
-
-            $k = Las-Json $KonfigFil
-            if (-not $k -or -not $k.Anvandare) {
-                # Inga gränser ännu - skriv ändå status så att det syns att bevakningen lever
-                try { Spara-Json ([pscustomobject]@{ Uppdaterad = $nu.ToString('o'); Anvandare = ''; Program = @() }) $StatusFil } catch { }
-                continue
-            }
-            $anvNamn = [string]$k.Anvandare
-
             $idag = $nu.ToString('yyyy-MM-dd')
-            if ($dag -ne $idag) { $varnad = @{}; $stoppad = @{}; $dag = $idag }
+            if ($dag -ne $idag) { $minnen = @{}; $dag = $idag }
 
-            $st     = Las-Tillstand $idag
-            $procs  = Anvandarens-Processer $anvNamn
-            $andrad = $false
-            $varna  = 5; if ($null -ne $k.VarnaMinuter) { $varna = [int]$k.VarnaMinuter }
-            # Total tid för alla program tillsammans (0 = ingen totalgräns)
-            $totalGrans = 0.0; if ($null -ne $k.TotalMinuter) { $totalGrans = [double]$k.TotalMinuter * 60 }
-            $harTotal   = ($totalGrans -gt 0)
-            $totalSlut  = ($harTotal -and [double]$st.Total -ge $totalGrans)
-            $raknade    = $false          # har något program räknat tid det här varvet?
-            $igang      = @()             # träffar för alla aktiva gränser, ifall totaltiden tar slut nu
-
-            foreach ($g in @($k.Granser)) {
-                if (-not $g) { continue }
-                $namn      = [string]$g.Namn
-                $grans     = [double]$g.Minuter * 60
-                $egen      = ([int]$g.Minuter -lt $IngenGrans)
-                $pausEfter = [double]$g.PausEfter * 60
-                $pausLangd = [double]$g.PausLangd * 60
-                $harPaus   = ($pausEfter -gt 0 -and $pausLangd -gt 0)
-                $anv       = [double]$st.Sekunder[$namn]
-
-                # Är en paus slut?
-                $pausSlut = $null
-                if ($st.PausSlut[$namn]) {
-                    $pausSlut = Till-Tid $st.PausSlut[$namn]
-                    if ($nu -ge $pausSlut) {
-                        $st.PausSlut.Remove($namn); $st.Sammanhang[$namn] = 0.0
-                        $pausSlut = $null; $andrad = $true
-                    }
-                }
-
-                if (-not $g.Aktiv) { continue }
-                $namnLista = @($g.Processer | ForEach-Object { ([string]$_).Trim() -replace '\.exe$', '' } | Where-Object { $_ })
-                $traffar   = @($procs | Where-Object { $namnLista -contains $_.ProcessName })
-                if ($traffar.Count -eq 0) { continue }
-                $igang += $traffar
-                $nyckel     = $namn
-                $kanMeddela = (-not $stoppad[$nyckel]) -or (($nu - $stoppad[$nyckel]).TotalSeconds -gt 60)
-
-                if ($totalSlut) {
-                    Stoppa $traffar
-                    if ($kanMeddela) { Skicka $anvNamn "Den totala tiden för idag är slut. $namn stängs."; $stoppad[$nyckel] = $nu }
-                }
-                elseif ($pausSlut) {
-                    Stoppa $traffar
-                    if ($kanMeddela) { Skicka $anvNamn ("Paus! $namn kan startas igen kl. {0:HH:mm}." -f $pausSlut); $stoppad[$nyckel] = $nu }
-                }
-                elseif ($anv -ge $grans) {
-                    Stoppa $traffar
-                    if ($kanMeddela) { Skicka $anvNamn "Tiden för $namn är slut för idag."; Logga "Stoppade $namn (dagens tid slut)"; $stoppad[$nyckel] = $nu }
-                }
-                else {
-                    # Har programmet varit avstängt minst lika länge som pausen? Då räknas det som paus.
-                    if ($harPaus -and $st.SenastIgang[$namn]) {
-                        if (($nu - (Till-Tid $st.SenastIgang[$namn])).TotalSeconds -ge $pausLangd) { $st.Sammanhang[$namn] = 0.0 }
-                    }
-                    $anv += $delta
-                    $samm = [double]$st.Sammanhang[$namn] + $delta
-                    $st.Sekunder[$namn] = $anv; $st.Sammanhang[$namn] = $samm
-                    $st.SenastIgang[$namn] = $nu.ToString('o'); $andrad = $true
-                    $raknade = $true
-
-                    if ($anv -ge $grans) {
-                        Stoppa $traffar
-                        Skicka $anvNamn "Tiden för $namn är slut för idag."
-                        Logga "Stoppade $namn (dagens tid slut)"; $stoppad[$nyckel] = $nu
-                    }
-                    elseif ($harPaus -and $samm -ge $pausEfter) {
-                        $ps = $nu.AddSeconds($pausLangd)
-                        $st.PausSlut[$namn] = $ps.ToString('o')
-                        Stoppa $traffar
-                        Skicka $anvNamn ("Dags för paus! $namn kan startas igen kl. {0:HH:mm}." -f $ps)
-                        Logga ("Paus för $namn till {0:HH:mm}" -f $ps); $stoppad[$nyckel] = $nu
-                    }
-                    else {
-                        # Varna för programmets egen gräns, om den tar slut före den totala tiden
-                        $kvarDag   = $grans - $anv
-                        $kvarTotal = $(if ($harTotal) { $totalGrans - [double]$st.Total - $delta } else { [double]::MaxValue })
-                        if ($egen -and $kvarDag -le $varna * 60 -and $kvarDag -le $kvarTotal) {
-                            if (-not $varnad["dag:$namn"]) { Skicka $anvNamn "$($namn): $([math]::Ceiling($kvarDag / 60)) minuter kvar idag."; $varnad["dag:$namn"] = $true }
-                        } elseif ($kvarDag -gt $varna * 60) { $varnad["dag:$namn"] = $false }
-
-                        if ($harPaus) {
-                            $tillPaus = $pausEfter - $samm
-                            if ($tillPaus -le $varna * 60 -and $tillPaus -lt [math]::Min($kvarDag, $kvarTotal)) {
-                                if (-not $varnad["paus:$namn"]) { Skicka $anvNamn "$($namn): paus om $([math]::Ceiling($tillPaus / 60)) minuter."; $varnad["paus:$namn"] = $true }
-                            } else { $varnad["paus:$namn"] = $false }
-                        }
-                    }
-                }
-            }
-
-            # Den totala tiden räknas en gång per varv, även om flera program var igång samtidigt
-            if ($harTotal -and $raknade) {
-                $st.Total = [double]$st.Total + $delta; $andrad = $true
-                $kvarTotal = $totalGrans - [double]$st.Total
-                if ($kvarTotal -le 0) {
-                    Stoppa $igang
-                    Skicka $anvNamn 'Den totala tiden för idag är slut. Programmen stängs.'
-                    Logga 'Stoppade alla program (den totala tiden är slut)'
-                    foreach ($g in @($k.Granser)) { if ($g) { $stoppad[[string]$g.Namn] = $nu } }
-                }
-                elseif ($kvarTotal -le $varna * 60) {
-                    if (-not $varnad['total']) { Skicka $anvNamn "$([math]::Ceiling($kvarTotal / 60)) minuter kvar av dagens totala tid."; $varnad['total'] = $true }
-                }
-                else { $varnad['total'] = $false }
-            }
-            elseif ($harTotal -and ($totalGrans - [double]$st.Total) -gt $varna * 60) { $varnad['total'] = $false }   # t.ex. efter extra tid
-
-            if ($andrad) { Spara-Tillstand $idag $st }
-            $total  = Total-Info $k $st
-            $status = @(foreach ($g in @($k.Granser)) { if ($g) { Program-Status $g $st $nu $total } })
-            try { Spara-Json ([pscustomobject]@{ Uppdaterad = $nu.ToString('o'); Anvandare = $anvNamn; Total = $total; Program = $status }) $StatusFil } catch { }
+            $allaProcs = @(Get-Process -IncludeUserName -ErrorAction SilentlyContinue | Where-Object { $_.UserName })
+            $las = Ta-Las
             try {
+                $konton = @(Las-Konfig)
+                $alla   = Las-Forbrukning $idag
+                $andrad = $false
+                foreach ($k in $konton) {
+                    $anvNamn = $k.Anvandare
+                    if (-not $alla.ContainsKey($anvNamn))   { $alla[$anvNamn] = Nytt-Tillstand }
+                    if (-not $minnen.ContainsKey($anvNamn)) { $minnen[$anvNamn] = @{ Varnad = @{}; Stoppad = @{} } }
+                    # Ett fel för ett konto ska inte stoppa bevakningen av de andra
+                    try {
+                        $procs = @($allaProcs | Where-Object { ($_.UserName -split '\\')[-1] -eq $anvNamn })
+                        if (Bevaka-Konto $k $alla[$anvNamn] $minnen[$anvNamn] $procs $nu $delta) { $andrad = $true }
+                    } catch { Logga "Fel för $($anvNamn): $($_.Exception.Message)" }
+                }
+                if ($andrad) { Spara-Forbrukning $idag $alla }
+            } finally { $las.Dispose() }
+
+            # Status skrivs även utan gränser, så att det syns att bevakningen lever
+            $sidor = @{}
+            $status = @(foreach ($k in $konton) {
+                $st    = $alla[$k.Anvandare]
+                $total = Total-Info $k $st
+                $rader = @(foreach ($g in @($k.Granser)) { Program-Status $g $st $nu $total })
                 $inloggSlut = $null
-                try { $inloggSlut = Inloggning-Slut (Las-Tillatna $anvNamn) $nu } catch { }
-                [IO.File]::WriteAllText($MinTidFil, (Min-Tid-Html $anvNamn $status $inloggSlut $nu $total), (New-Object Text.UTF8Encoding $false))
-            } catch { }
+                try { $inloggSlut = Inloggning-Slut (Las-Tillatna $k.Anvandare) $nu } catch { }
+                $sidor[$k.Anvandare] = Min-Tid-Html $k.Anvandare $rader $inloggSlut $nu $total
+                [pscustomobject]@{ Anvandare = $k.Anvandare; Total = $total; Program = $rader }
+            })
+            try { Spara-Json ([pscustomobject]@{ Uppdaterad = $nu.ToString('o'); Konton = $status }) $StatusFil } catch { }
+            try { Skriv-Min-Tid $sidor } catch { }
         }
         catch { Logga "Fel: $($_.Exception.Message)" }
     }
@@ -1952,6 +2120,14 @@ if ($Server -or $Webb) {
 }
 
 # ================================================================== MIN TID (ingen admin krävs)
+# Webbsidan: den inloggades egen, annars startsidan
+if ($VisaWebb) {
+    $sida = Min-Tid-Sokvag $env:USERNAME
+    if (-not (Test-Path -LiteralPath $sida)) { $sida = $MinTidFil }
+    Start-Process -FilePath $sida
+    exit
+}
+
 if ($Visa) {
     Add-Type -AssemblyName System.Windows.Forms, System.Drawing
     [Windows.Forms.Application]::EnableVisualStyles()
@@ -2013,7 +2189,11 @@ if ($Visa) {
         try { $s = Las-Json $StatusFil } catch { }
         $gridV.Rows.Clear()
         if (-not $s) { $lblUppd.Text = 'Ingen information ännu.'; return }
-        $tot = $s.Total
+        # Den inloggades gränser. Finns bara ett konto med gränser kan andra (t.ex. föräldern) se dem här.
+        $konton = @($s.Konton | Where-Object { $_ })
+        $min = $konton | Where-Object { $_.Anvandare -eq $env:USERNAME } | Select-Object -First 1
+        if (-not $min -and $konton.Count -eq 1) { $min = $konton[0] }
+        $tot = $(if ($min) { $min.Total } else { $null })
         $kortV.Visible = [bool]$tot; $luftV.Visible = [bool]$tot
         if ($tot) {
             if ($tot.KvarMin -le 0) {
@@ -2025,7 +2205,7 @@ if ($Visa) {
                 $kortV.BackColor = Farg $(if ($snart) { $Tema.VarningLjus } else { $Tema.PrimarLjus })
             }
         }
-        foreach ($p in @($s.Program)) {
+        foreach ($p in @($(if ($min) { $min.Program }))) {
             if (-not $p) { continue }
             $egen = ($p.EgenGrans -ne $false)
             $utanGrans = (-not $egen -and -not $tot)
@@ -2044,7 +2224,8 @@ if ($Visa) {
                 $lblUppd.Text = 'Bevakningen verkar inte vara igång just nu.'; $lblUppd.ForeColor = Farg $Tema.Fel
             } else {
                 $txt = 'Uppdaterad {0:HH:mm:ss}' -f $upp
-                if ($s.Anvandare -and $s.Anvandare -ne $env:USERNAME) { $txt += "  (gränserna gäller kontot $($s.Anvandare))" }
+                if (-not $min) { $txt += '  Ditt konto har inga gränser för program.' }
+                elseif ($min.Anvandare -ne $env:USERNAME) { $txt += "  (gränserna gäller kontot $($min.Anvandare))" }
                 $lblUppd.Text = $txt; $lblUppd.ForeColor = Farg $Tema.Dim
             }
         } catch { }
@@ -2271,12 +2452,8 @@ function Installera-Allt {
     Skapa-Genvag $GenvagAdmin $argInst "$ikonAdmin,0" 'AppLimit - familjens skärmtid'
     Skapa-Genvag $GenvagStart $argInst "$ikonAdmin,0" 'AppLimit - familjens skärmtid'
     Skapa-Genvag $GenvagMinTid "$argInst -Visa" "$ikonMinTid,0" 'Se hur mycket tid du har kvar'
-    # Webbsidan öppnas i standardwebbläsaren. Bevakningen skriver den inom 10 sekunder.
-    $lnk = (New-Object -ComObject WScript.Shell).CreateShortcut($GenvagMinTidWebb)
-    $lnk.TargetPath  = $MinTidFil
-    $lnk.IconLocation = "$ikonMinTid,0"
-    $lnk.Description = 'Se hur mycket tid du har kvar (i webbläsaren)'
-    $lnk.Save()
+    # Öppnar den inloggades egen sida i standardwebbläsaren. Bevakningen skriver den inom 10 sekunder.
+    Skapa-Genvag $GenvagMinTidWebb "$argInst -VisaWebb" "$ikonMinTid,0" 'Se hur mycket tid du har kvar (i webbläsaren)'
 
     Logga "AppLimit $Version installerat/uppdaterat"
 }
@@ -2659,7 +2836,7 @@ $radGr.Controls.AddRange(@($btnValj, $btnTaBort, $lbl4, $numVarna, $btnSparaGr))
 $radGr.SetFlowBreak($btnSparaGr, $true)
 $radGr.Controls.Add($lblNot2)
 $Sidor.granser.Controls.AddRange(@($kortGr, $radGr, (Luft 16), $kortTotal,
-    (Sid-Rubrik 'Speltid och program' 'Hur länge spel och program får användas varje dag, och när det blir paus.')))
+    (Sid-Rubrik 'Speltid och program' 'Gäller kontot som är valt överst. Varje konto har sina egna gränser.')))
 
 # --- Sida: Inloggningstider ---
 $txtTider = New-Object Windows.Forms.TextBox
@@ -2768,6 +2945,8 @@ $Farger = @{ ok = Farg '#8EE3C8'; varning = Farg '#F6C177'; fel = Farg '#FF9B9B'
 $Script:Data = $null
 $Script:SenasteTjanst = $null
 $Script:Fyller = $false
+$Script:LaddatKonto = ''          # kontot vars gränser visas i tabellen
+$Script:GranserAndrade = $false   # har något ändrats i tabellen sedan den fylldes?
 
 function Valt-Konto { [string]$cmbKonto.SelectedItem }
 
@@ -2849,8 +3028,10 @@ function Visa-Status($rader, $total) {
     foreach ($r in $gridS.Rows) { if ([string]$r.Cells[0].Value -eq $markerad) { $r.Selected = $true } }
 }
 
+function Status-Vag { '/api/status?konto=' + [uri]::EscapeDataString((Valt-Konto)) }
+
 function Uppdatera-Status {
-    $s = Anropa GET '/api/status'
+    $s = Anropa GET (Status-Vag)
     Visa-Status $s.Status $s.Total
     Visa-Tjanst $s.Tjanst
 }
@@ -2872,9 +3053,9 @@ function Uppdatera-Webb([switch]$Allt) {
 }
 
 function Ladda-Granser {
-    $grid.Rows.Clear()
     $d = $Script:Data
     if (-not $d) { return }
+    $grid.Rows.Clear()
     if ($null -ne $d.VarnaMinuter) { $numVarna.Value = [math]::Min(60, [math]::Max(0, [int]$d.VarnaMinuter)) }
     $tot = [math]::Min(1440, [math]::Max(0, [int]$d.TotalMinuter))
     $numTimmar.Value = [math]::Floor($tot / 60); $numMin.Value = $tot % 60
@@ -2885,6 +3066,8 @@ function Ladda-Granser {
                            [int]$g.PausEfter, [int]$g.PausLangd) | Out-Null
         }
     }
+    $Script:LaddatKonto = [string]$d.Konto
+    $Script:GranserAndrade = $false
 }
 
 function Visa-Logg($rader) {
@@ -2922,7 +3105,7 @@ function Markerat-Program {
 function Andra-Markerat($atgard, $minuter = 0) {
     Atgard {
         $namn = Markerat-Program; if (-not $namn) { return }
-        $null = Anropa POST '/api/forbrukning' @{ namn = $namn; atgard = $atgard; minuter = $minuter }
+        $null = Anropa POST '/api/forbrukning' @{ konto = (Valt-Konto); namn = $namn; atgard = $atgard; minuter = $minuter }
         Uppdatera-Status
     }
 }
@@ -2930,8 +3113,28 @@ function Andra-Markerat($atgard, $minuter = 0) {
 # ---- Händelser ----
 $cmbKonto.Add_SelectedIndexChanged({
     if ($Script:Fyller) { return }
-    Atgard { Ladda-Data; Uppdatera-Konto }
+    Atgard {
+        $forra = $Script:LaddatKonto
+        $grid.EndEdit() | Out-Null
+        $byt = (-not $Script:GranserAndrade) -or
+               (Fraga "Du har ändringar i speltiden för $forra som inte är sparade.`r`n`r`nByta konto ändå?")
+        # Går bytet inte igenom väljs det förra kontot igen, så att dess gränser inte kan sparas på fel konto
+        $klart = $false
+        try {
+            if ($byt) { Ladda-Data; Uppdatera-Konto; Ladda-Granser; $klart = $true; Uppdatera-Status }
+        } finally {
+            if (-not $klart) {
+                $Script:Fyller = $true
+                try { $cmbKonto.SelectedItem = $forra } finally { $Script:Fyller = $false }
+            }
+        }
+    }
 })
+
+# Håll reda på osparade ändringar (Ladda-Granser nollställer)
+$grid.Add_CellValueChanged({ $Script:GranserAndrade = $true })
+$grid.Add_RowsRemoved({ $Script:GranserAndrade = $true })
+foreach ($n in $numTimmar, $numMin, $numVarna) { $n.Add_ValueChanged({ $Script:GranserAndrade = $true }) }
 
 $btnTyp.Add_Click({
     Atgard {
@@ -2976,7 +3179,7 @@ $btnValj.Add_Click({
         $val = $lista | Select-Object Processnamn, Beskrivning, @{ n = 'Sökväg'; e = { $_.Sokvag } } |
                Out-GridView -Title "Välj program att begränsa för $u (Ctrl+klick för flera), tryck OK" -OutputMode Multiple
         $std = $(if ((Total-Valt) -gt 0) { '' } else { '60' })     # med totaltid räcker oftast den
-        foreach ($v in @($val)) { if ($v) { $grid.Rows.Add($true, $v.Processnamn, $v.Processnamn, $std, 0, 0) | Out-Null } }
+        foreach ($v in @($val)) { if ($v) { $grid.Rows.Add($true, $v.Processnamn, $v.Processnamn, $std, 0, 0) | Out-Null; $Script:GranserAndrade = $true } }
     }
 })
 
@@ -3071,7 +3274,7 @@ $timer = New-Object Windows.Forms.Timer
 $timer.Interval = 5000
 $timer.Add_Tick({
     try {
-        $s = Api GET '/api/status' $null 10000
+        $s = Api GET (Status-Vag) $null 10000
         Visa-Status $s.Status $s.Total
         Visa-Tjanst $s.Tjanst
         if ($Script:Sida -eq 'webb') { Uppdatera-Webb }

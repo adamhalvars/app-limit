@@ -14,7 +14,7 @@ Har du glömt lösenordet? Klicka **Glömt lösenordet?** i inloggningsrutan. D�
 
 Fönstret öppnas i helskärm.
 
-- **Överst:** **Barnets konto** – vilket konto alla gränser gäller (AppLimit begränsar ett konto åt gången). Bredvid står det i en grön bricka **Standardkonto** eller i en röd **Administratör**, med en knapp för att byta (se [Kontotyp](#kontotyp)).
+- **Överst:** **Barnets konto** – vilket konto du ser och ändrar just nu. Varje konto har sina egna gränser (se [Flera barn på samma dator](#flera-barn-på-samma-dator)). Bredvid står det i en grön bricka **Standardkonto** eller i en röd **Administratör**, med en knapp för att byta (se [Kontotyp](#kontotyp)).
 - **Sidomenyn till vänster** har fyra sidor: [Status idag](#status-idag), [Speltid och program](#speltid-och-program), [Inloggningstider](#inloggningstider) och [Lösenord och webb](#lösenord-och-webb).
 - **Längst ner i sidomenyn:**
   - **AppLimit-tjänsten** – visar om bakgrundstjänsten och bevakningen körs (grönt = allt är bra).
@@ -22,9 +22,23 @@ Fönstret öppnas i helskärm.
 
 ---
 
+## Flera barn på samma dator
+
+Du installerar AppLimit en gång. Sedan ställer du in varje barn för sig:
+
+1. Välj barnets konto i **Barnets konto** överst.
+2. Ställ in speltid, program, pauser och inloggningstider, och tryck **Spara**.
+3. Välj nästa konto och gör likadant.
+
+Det du sparar gäller bara det valda kontot. Tiden räknas också för sig, så om ett barn har spelat slut på sin tid påverkar det inte syskonen. Byter du konto utan att ha sparat frågar AppLimit först.
+
+Vill du ta bort speltidsgränserna för ett konto tar du bort alla program, sätter den totala tiden till 0 och trycker **Spara**.
+
+---
+
 ## Status idag
 
-Visar hur mycket tid som är använd och kvar just nu. Sidan uppdateras var 5:e sekund.
+Visar hur mycket tid som är använd och kvar just nu för det valda kontot. Sidan uppdateras var 5:e sekund.
 
 Om en total tid är inställd visas en stor ruta överst, t.ex. *1 h 5 min kvar · 1 h 55 min använt av 3 h*. Rutan blir orange de sista 15 minuterna och röd när tiden är slut.
 
@@ -186,7 +200,7 @@ Brickan överst bredvid **Barnets konto** visar om kontot är **Standardkonto** 
 
 ## "Min tid" – för barnet
 
-Genvägen **Min tid** (den orange ikonen) finns på alla användares skrivbord och kräver inget lösenord. Fönstret visar:
+Genvägen **Min tid** (den orange ikonen) finns på alla användares skrivbord och kräver inget lösenord. Varje barn ser sin egen tid. Fönstret visar:
 
 - hur länge kontot får vara inloggat idag,
 - en stor ruta med **speltid kvar idag**, om en total tid är inställd (orange de sista 15 minuterna, röd när den är slut),
@@ -206,7 +220,7 @@ Genvägen **Min tid (webbsida)** finns också på alla användares skrivbord. De
 - Under en paus: **Paus**, med klockslaget när programmet kan startas igen och hur många minuter det är kvar.
 - **Slut för idag** i rött när dagens tid är slut.
 
-Sidan uppdateras av sig själv var 10:e sekund. Bevakningen skriver om den hela tiden till `C:\ProgramData\AppLimitStatus\min-tid.html`, som alla konton får läsa men inte ändra. Den fungerar även när webbåtkomsten är avstängd och behöver inget lösenord. Om bevakningen har stannat står det *Bevakningen verkar inte vara igång just nu* längst ner.
+Sidan uppdateras av sig själv var 10:e sekund. Genvägen öppnar sidan för den som är inloggad. Bevakningen skriver om sidorna hela tiden i `C:\ProgramData\AppLimitStatus`, som alla konton får läsa men inte ändra. Syskon kan alltså se varandras tid. Den fungerar även när webbåtkomsten är avstängd och behöver inget lösenord. Om bevakningen har stannat står det *Bevakningen verkar inte vara igång just nu* längst ner.
 
 Sidan finns bara på datorn själv. Du som förälder ser samma sak på fliken *Status idag* i webbåtkomsten.
 
@@ -216,11 +230,12 @@ Sidan finns bara på datorn själv. Du som förälder ser samma sak på fliken *
 
 | Fil | Innehåll |
 |---|---|
-| `C:\ProgramData\AppLimit\config.json` | Inställningar (konto, gränser, total tid, varningstid) |
-| `C:\ProgramData\AppLimit\forbrukning.json` | Dagens förbrukning (per program och totalt) och pauser |
+| `C:\ProgramData\AppLimit\config.json` | Inställningar för varje konto (gränser, total tid, varningstid) |
+| `C:\ProgramData\AppLimit\forbrukning.json` | Dagens förbrukning för varje konto (per program och totalt) och pauser |
 | `C:\ProgramData\AppLimit\logg.txt` | Logg över stoppade program, ändringar och fel (rensas vid 1 MB) |
 | `C:\ProgramData\AppLimit\webb.json` | Adminlösenordets hash, webbåtkomst på/av, port och certifikat |
-| `C:\ProgramData\AppLimitStatus\min-tid.html` | "Min tid" som webbsida (alla kan läsa) |
+| `C:\ProgramData\AppLimitStatus\min-tid-<konto>.html` | "Min tid" som webbsida för ett konto (alla kan läsa) |
+| `C:\ProgramData\AppLimitStatus\min-tid.html` | Startsida där man väljer konto, om flera har gränser |
 | `C:\ProgramData\AppLimitStatus\status.json` | Status som "Min tid" läser |
 
 Mappen `C:\ProgramData\AppLimit` kan bara läsas av administratörer och SYSTEM (tjänsten), så barnet kan inte ändra sina egna gränser. Alla ändringar går via tjänsten och kräver adminlösenordet.
@@ -229,7 +244,6 @@ Mappen `C:\ProgramData\AppLimit` kan bara läsas av administratörer och SYSTEM 
 
 ## Begränsningar att känna till
 
-- AppLimit begränsar **ett konto** åt gången.
 - Tiden räknas när programmet **är igång**, även om det ligger minimerat.
 - Gränserna gäller per **processnamn**. Ett omdöpt program eller en annan webbläsare räknas inte – bocka för alla vägar till samma sak.
 - Webbplatser kan inte begränsas var för sig, bara hela webbläsaren.

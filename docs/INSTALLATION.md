@@ -6,7 +6,7 @@ Den här guiden visar hur du installerar AppLimit på en Windows-dator. Det tar 
 
 - Windows 10 eller 11 (Home eller Pro)
 - Ett **administratörskonto** för dig som förälder (med lösenord). Det behövs bara vid installationen, och om du glömmer adminlösenordet.
-- Ett **lokalt standardkonto** för barnet
+- Ett **lokalt standardkonto** för varje barn
 - Installeraren `AppLimit-Setup.exe` (enklast), eller skriptet `AppLimit.ps1`
 
 > **Viktigt:** Barnets konto måste vara ett *standardkonto*. En administratör kan själv ta bort alla begränsningar. Det går att ändra kontotypen inifrån AppLimit (se [ADMINISTRATION.md](ADMINISTRATION.md)).
@@ -91,6 +91,8 @@ Fortsätt med [ADMINISTRATION.md](ADMINISTRATION.md) för att sätta inloggnings
 1. Ladda ner den nya `AppLimit.ps1`.
 2. Kör den på samma sätt som i steg 2 och logga in med adminlösenordet. Längst ner i sidomenyn står det att den installerade versionen skiljer sig från filen.
 3. Tryck **Installera / uppdatera** längst ner i sidomenyn och svara **Ja** när Windows frågar. Tjänsten stoppas, uppdateras och startas igen. Dina inställningar, ditt adminlösenord och dagens förbrukning sparas.
+
+Från och med version 2.6 kan varje konto ha egna gränser. Gränserna du redan har ligger kvar på samma konto som förut. Går du tillbaka till en äldre version efter uppdateringen behöver du ställa in gränserna igen.
 
 Kommer du från version 1 svarar du i stället **Ja** på frågan om att installera direkt när du startar filen.
 
