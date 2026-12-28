@@ -17,6 +17,10 @@ AppLimit är ett litet PowerShell-program för föräldrakontroll på lokala Win
 
 ## Kom igång
 
+**Enklast:** ladda ner **[AppLimit-Setup.exe](https://github.com/adamhalvars/app-limit/releases/latest/download/AppLimit-Setup.exe)** från [Releases](https://github.com/adamhalvars/app-limit/releases), dubbelklicka på den, svara **Ja** när Windows frågar och välj ett adminlösenord. Filen är inte signerad ännu, så Windows varnar först – se [Installation](docs/INSTALLATION.md#enklast-installera-med-applimit-setupexe).
+
+**Eller med skriptet direkt** (fungerar även med Smart App Control påslaget):
+
 ```powershell
 Unblock-File .\AppLimit.ps1
 powershell -ExecutionPolicy Bypass -File .\AppLimit.ps1
@@ -50,3 +54,31 @@ Inställningsfönstret körs alltså som en vanlig användare och ber tjänsten 
 - Windows 10 / 11
 - Windows PowerShell 5.1 (ingår i Windows)
 - Ett administratörskonto för föräldern (behövs bara vid installation och om du glömmer adminlösenordet) och ett lokalt standardkonto för barnet
+
+## Installeraren och nya versioner
+
+`AppLimit-Setup.exe` byggs automatiskt av GitHub Actions ([release.yml](.github/workflows/release.yml)) från `AppLimit.ps1`, med skriptet [build/Bygg-Exe.ps1](build/Bygg-Exe.ps1):
+
+1. Ändra `$Version` i `AppLimit.ps1`, t.ex. till `2.6`, och pusha.
+2. Skapa en ny release under [Releases](https://github.com/adamhalvars/app-limit/releases) med taggen `v2.6` och publicera den.
+3. GitHub bygger installeraren och lägger in den i releasen inom några minuter.
+
+Den går också att bygga lokalt (ingen administratör behövs). Filen hamnar i `dist\`:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\build\Bygg-Exe.ps1
+```
+
+## Kodsignering
+
+Ansökan om gratis kodsignering för öppen källkod hos [SignPath Foundation](https://signpath.org) är på väg. När den är godkänd gäller:
+
+*Gratis kodsignering tillhandahålls av [SignPath.io](https://about.signpath.io), certifikat av [SignPath Foundation](https://signpath.org).*
+
+- **Bygge:** bara filer som GitHub Actions bygger från koden i det här repot signeras. Ingen fil byggs eller signeras på någons egen dator.
+- **Ansvariga:** [@adamhalvars](https://github.com/adamhalvars) skriver och granskar koden och godkänner varje signerad release.
+- **Integritet:** AppLimit skickar inga uppgifter till andra datorer eller tjänster. Allt sparas på datorn i `C:\ProgramData\AppLimit`. Webbåtkomsten, som är avstängd tills du slår på den, går bara att nå från datorer på samma hemnätverk.
+
+## Licens
+
+[MIT](LICENSE) – fri att använda, ändra och dela. Programmet levereras i befintligt skick, utan garantier.

@@ -1,0 +1,58 @@
+# Bygger AppLimit-Setup.exe från AppLimit.ps1 och lägger in den i releasen.
+#
+# Starta: publicera en release på GitHub med taggen v<version>, t.ex. v2.5
+# (versionen måste vara samma som $Version i AppLimit.ps1).
+# Kan också köras för hand under Actions > "Bygg installeraren" > Run workflow;
+# då sparas filen bara som en artefakt.
+
+name: Bygg installeraren
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  bygg:
+    runs-on: windows-latest
+    steps:
+      - name: Hämta koden
+        uses: actions/checkout@v4
+
+      - name: Bygg AppLimit-Setup.exe
+        id: bygg
+        shell: powershell
+        run: .\build\Bygg-Exe.ps1
+
+      - name: Kontrollera att taggen stämmer med versionen
+        if: github.event_name == 'release'
+        shell: powershell
+        run: |
+          $tagg = '${{ github.event.release.tag_name }}'
+          $version = '${{ steps.bygg.outputs.version }}'
+          if ($tagg -ne "v$version") {
+            throw "Taggen $tagg stämmer inte med versionen $version i AppLimit.ps1. Använd taggen v$version."
+          }
+
+      - name: Spara som artefakt
+        id: osignerad
+        uses: actions/upload-artifact@v4
+        with:
+          name: AppLimit-Setup
+          path: dist/AppLimit-Setup.exe
+          if-no-files-found: error
+
+      # --- Signering med SignPath ---
+      # Läggs till när SignPath Foundation har godkänt projektet. Då skickas
+      # artefakten ovan till SignPath, som signerar den, och den signerade filen
+      # laddas upp i releasen i stället för den osignerade.
+
+      - name: Lägg till filen i releasen
+        if: github.event_name == 'release'
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload '${{ github.event.release.tag_name }}' dist/AppLimit-Setup.exe --clobber

@@ -7,16 +7,31 @@ Den här guiden visar hur du installerar AppLimit på en Windows-dator. Det tar 
 - Windows 10 eller 11 (Home eller Pro)
 - Ett **administratörskonto** för dig som förälder (med lösenord). Det behövs bara vid installationen, och om du glömmer adminlösenordet.
 - Ett **lokalt standardkonto** för barnet
-- Filen `AppLimit.ps1`
+- Installeraren `AppLimit-Setup.exe` (enklast), eller skriptet `AppLimit.ps1`
 
 > **Viktigt:** Barnets konto måste vara ett *standardkonto*. En administratör kan själv ta bort alla begränsningar. Det går att ändra kontotypen inifrån AppLimit (se [ADMINISTRATION.md](ADMINISTRATION.md)).
 
-## Steg 1 – Hämta filen
+## Enklast: installera med AppLimit-Setup.exe
+
+1. Ladda ner **[AppLimit-Setup.exe](https://github.com/adamhalvars/app-limit/releases/latest/download/AppLimit-Setup.exe)** från repots [Releases](https://github.com/adamhalvars/app-limit/releases).
+2. Dubbelklicka på filen.
+3. Filen är inte signerad ännu, så Windows varnar: **"Windows skyddade datorn"**. Klicka **Mer info** och sedan **Kör ändå**.
+4. Windows frågar om administratörsbehörighet. Svara **Ja**, eller logga in med ett administratörskonto.
+5. Välj ett **adminlösenord** (minst 8 tecken) och skriv det två gånger.
+6. När installationen är klar öppnas AppLimit. Logga in med adminlösenordet och fortsätt med [steg 4](#steg-4--ställ-in-gränser).
+
+Installeraren gör samma sak som stegen nedan: den kopierar AppLimit till `C:\Program Files\AppLimit`, startar bakgrundstjänsten och skapar genvägarna. Är AppLimit redan installerat uppdateras det, och inställningar och lösenord sparas.
+
+> **Smart App Control:** På datorer där Smart App Control är påslaget (Windows 11, *Inställningar > Sekretess och säkerhet > Windows-säkerhet > App- och webbläsarkontroll*) stoppas filen helt, eftersom den inte är signerad. Använd då skriptet i stället, med stegen nedan – det fungerar även med Smart App Control.
+
+## Med skriptet: steg för steg
+
+### Steg 1 – Hämta filen
 
 1. Ladda ner `AppLimit.ps1` från det här repot (knappen **Code → Download ZIP**, eller öppna filen och välj **Download raw file**).
 2. Lägg filen någonstans där du hittar den, t.ex. i mappen **Hämtade filer** eller på skrivbordet.
 
-## Steg 2 – Starta AppLimit första gången
+### Steg 2 – Starta AppLimit första gången
 
 1. Logga in på valfritt konto (ditt administratörskonto går bra, men det behövs inte).
 2. Högerklicka på Start-knappen och välj **Terminal** eller **Windows PowerShell**.
@@ -38,7 +53,7 @@ Den här guiden visar hur du installerar AppLimit på en Windows-dator. Det tar 
    powershell -ExecutionPolicy Bypass -File .\AppLimit.ps1
    ```
 
-## Steg 3 – Installera tjänsten och välj adminlösenord
+### Steg 3 – Installera tjänsten och välj adminlösenord
 
 1. AppLimit frågar om du vill installera. Svara **Ja**.
 2. Windows frågar efter behörighet. Svara **Ja**, eller logga in med ett administratörskonto om du sitter på ett standardkonto.
@@ -50,7 +65,7 @@ Inställningsfönstret öppnas i helskärm. Längst ner i sidomenyn till vänste
 
 > Kommer du från version 1 (med schemalagda uppgifter)? Då tas de gamla uppgifterna bort automatiskt, och lösenordet du valde för webbåtkomsten blir adminlösenordet. Var webbåtkomsten påslagen förblir den det.
 
-### Det här händer vid installationen
+#### Det här händer vid installationen
 
 | Vad | Var |
 |---|---|
@@ -67,7 +82,7 @@ Genvägarna startar AppLimit utan något terminalfönster i bakgrunden.
 
 När installationen är klar kan du ta bort den nedladdade filen. Från och med nu använder du genvägen **AppLimit**. Den fungerar från alla konton, även barnets: utan adminlösenordet kommer man inte längre än inloggningsrutan.
 
-## Steg 4 – Ställ in gränser
+### Steg 4 – Ställ in gränser
 
 Fortsätt med [ADMINISTRATION.md](ADMINISTRATION.md) för att sätta inloggningstider, programgränser och pauser.
 
