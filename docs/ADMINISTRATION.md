@@ -152,6 +152,23 @@ Bra att veta:
 - Webbläsaren kan visa att den "hanteras av din organisation". Det är AppLimits spärr som syns.
 - Barnets konto måste vara ett **standardkonto**. En administratör kan ta bort spärren.
 
+### Familjefilter
+
+Kryssa i **Spärra porr och sexsidor** och tryck **Spara webbplatser**. Filtret gäller bara kontot som är valt överst och är avstängt från början. Starta sedan om webbläsaren på barnets konto.
+
+Webbläsaren slår då upp alla webbadresser hos [Cloudflares familjefilter](https://developers.cloudflare.com/1.1.1.1/setup/). Det lämnar inte ut adressen till porr, sexsidor och kända skadliga sidor, så de går inte att öppna. Barnet ser ett vanligt felmeddelande i webbläsaren. Filtret slår också på säker sökning i Google, Bing och DuckDuckGo. Cloudflare håller listan uppdaterad.
+
+Prova filtret på barnets konto med Cloudflares testsida `https://nudity.testcategory.com`. Den är ofarlig och ska inte gå att öppna.
+
+Bra att veta:
+
+- **Inget filter hittar allt.** Hela webbplatser spärras, inte enskilda inlägg. Webbplatser med blandat innehåll, till exempel Reddit och X, och andra sökmotorer lägger du själv till i listan.
+- **Cloudflare kan se vilka webbplatser som besöks** på kontot, men inte vad barnet gör där.
+- **Går inga webbplatser att öppna** når webbläsaren inte filtret. Det kan hända på skolnät och hotell. Stäng av filtret så länge om barnet behöver webben där.
+- Enheter på hemnätet, till exempel en skrivare eller NAS, kan behöva öppnas med sin IP-adress i stället för sitt namn.
+- Appar, andra webbläsare och VPN-program går inte genom filtret. Dem begränsar du under *Speltid och program*.
+- Så länge filtret är på går det inte att logga in med ett Microsoft-konto i Edge på barnets konto.
+
 ---
 
 ## Inloggningstider
@@ -256,7 +273,7 @@ Sidan finns bara på datorn själv. Du som förälder ser samma sak på fliken *
 
 | Fil | Innehåll |
 |---|---|
-| `C:\ProgramData\AppLimit\config.json` | Inställningar för varje konto (gränser, total tid, varningstid, spärrade webbplatser) |
+| `C:\ProgramData\AppLimit\config.json` | Inställningar för varje konto (gränser, total tid, varningstid, spärrade webbplatser, familjefilter) |
 | `C:\ProgramData\AppLimit\forbrukning.json` | Dagens förbrukning för varje konto (per program och totalt) och pauser |
 | `C:\ProgramData\AppLimit\logg.txt` | Logg över stoppade program, ändringar och fel (rensas vid 1 MB) |
 | `C:\ProgramData\AppLimit\webb.json` | Adminlösenordets hash, webbåtkomst på/av, port och certifikat |
@@ -272,6 +289,6 @@ Mappen `C:\ProgramData\AppLimit` kan bara läsas av administratörer och SYSTEM 
 
 - Tiden räknas när programmet **är igång**, även om det ligger minimerat.
 - Gränserna gäller per **processnamn**. Ett omdöpt program eller en annan webbläsare räknas inte – bocka för alla vägar till samma sak.
-- Webbplatser kan spärras helt, men inte få en egen tid per dag. Spärren gäller bara i Edge, Chrome och Firefox.
+- Webbplatser kan spärras helt, men inte få en egen tid per dag. Spärren och familjefiltret gäller bara i Edge, Chrome och Firefox.
 - Den som har ett administratörskonto kan stänga av allt, och den som kan adminlösenordet kan ändra allt. Håll båda hemliga.
 - Barnet kan inte stoppa tjänsten från ett standardkonto, men den som kan stänga av datorn och starta den i felsäkert läge, eller installera om Windows, kommer förstås runt allt.

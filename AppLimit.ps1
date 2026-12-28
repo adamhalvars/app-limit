@@ -5,6 +5,7 @@
   * Tidsgräns per program och dag, med egna gränser för varje konto
   * Tvingad paus efter en viss tids spelande
   * Spärrade webbplatser i Edge, Chrome och Firefox, med en egen lista för varje konto
+  * Familjefilter som spärrar porr och sexsidor, för de konton du väljer
   * Kontotyp (standard/administratör)
   * "Min tid" - fönster där vem som helst kan se hur mycket tid som är kvar
   * Webbåtkomst - administrera från en annan dator eller mobil på hemnätverket
@@ -35,7 +36,7 @@
 param([switch]$Tjanst, [switch]$Server, [switch]$Webb, [switch]$Visa, [switch]$VisaWebb,
       [switch]$Installera, [switch]$Avinstallera, [switch]$NyttLosenord, [switch]$Vard)
 
-$Version    = '2.7'
+$Version    = '2.8'
 $IngenGrans = 1440                                           # Min/dag = 1440 (visas tomt) = ingen egen gräns, bara totaltiden
 
 # ------------------------------------------------------------------ Sökvägar
@@ -113,7 +114,8 @@ function Ta-Las {
     }
 }
 
-# Inställningarna för alla konton: en lista med Anvandare, VarnaMinuter, TotalMinuter, Granser och Webbplatser.
+# Inställningarna för alla konton: en lista med Anvandare, VarnaMinuter, TotalMinuter, Granser, Webbplatser
+# och Familjefilter.
 # Till och med version 2.5 fanns bara ett konto, direkt i filens rot.
 function Las-Konfig {
     $k = Las-Json $KonfigFil
@@ -127,6 +129,7 @@ function Las-Konfig {
             TotalMinuter = $(if ($null -ne $e.TotalMinuter) { [int]$e.TotalMinuter } else { 0 })
             Granser      = @(@($e.Granser) | Where-Object { $_ })
             Webbplatser  = @(@($e.Webbplatser) | Where-Object { $_ } | ForEach-Object { [string]$_ })
+            Familjefilter = ($e.Familjefilter -eq $true)
         }
     }
 }
@@ -763,7 +766,7 @@ function Kontrollera-Total($v) {
 }
 
 # Ändrar ett kontos inställningar, t.ex. @{ TotalMinuter = 60 }. Resten av kontot och de andra kontona ändras inte.
-# Ett konto utan både gränser och spärrade webbplatser tas bort ur listan.
+# Ett konto utan gränser, spärrade webbplatser och familjefilter tas bort ur listan.
 function Andra-Konto($anv, [hashtable]$nytt) {
     Sakra-Mappar
     $las = Ta-Las
@@ -775,11 +778,11 @@ function Andra-Konto($anv, [hashtable]$nytt) {
         $alla = @(Las-Konfig)
         $k = $alla | Where-Object { $_.Anvandare -eq $anv } | Select-Object -First 1
         if (-not $k) {
-            $k = [pscustomobject]@{ Anvandare = [string]$anv; VarnaMinuter = 5; TotalMinuter = 0; Granser = @(); Webbplatser = @() }
+            $k = [pscustomobject]@{ Anvandare = [string]$anv; VarnaMinuter = 5; TotalMinuter = 0; Granser = @(); Webbplatser = @(); Familjefilter = $false }
             $alla += $k
         }
         foreach ($n in $nytt.Keys) { $k.$n = $nytt[$n] }
-        Spara-Konfig @($alla | Where-Object { (Har-Granser $_) -or @($_.Webbplatser).Count -gt 0 })
+        Spara-Konfig @($alla | Where-Object { (Har-Granser $_) -or @($_.Webbplatser).Count -gt 0 -or $_.Familjefilter })
     } finally { $las.Dispose() }
 }
 
@@ -816,9 +819,13 @@ function Kontrollera-Webbplatser($text) {
     return $ut
 }
 
-function Spara-Webbplatser($anv, $lista) {
+# $filter: $true/$false slår på eller av familjefiltret, $null lämnar det som det är
+function Spara-Webbplatser($anv, $lista, $filter = $null) {
     $lista = @($lista | Where-Object { $_ })
-    Andra-Konto $anv @{ Webbplatser = $lista }
+    $nytt = @{ Webbplatser = $lista }
+    if ($null -ne $filter) { $nytt.Familjefilter = [bool]$filter }
+    Andra-Konto $anv $nytt
+    if ($null -ne $filter) { Logga "Familjefiltret är $(if ($filter) { 'på' } else { 'av' }) för $anv" }
     if ($lista.Count) { Logga "Spärrade webbplatser sparade för $($anv): $($lista -join ', ')" }
     else { Logga "Inga webbplatser är längre spärrade för $anv" }
 }
@@ -832,6 +839,23 @@ $SparrListor = @(
     @{ Nyckel = "$EdgeNyckel\URLBlocklist"; Firefox = $false }
     @{ Nyckel = 'Software\Policies\Google\Chrome\URLBlocklist'; Firefox = $false }
     @{ Nyckel = 'Software\Policies\Mozilla\Firefox\WebsiteFilter\Block'; Firefox = $true })
+
+# Familjefiltret: webbläsaren slår upp alla adresser hos Cloudflares familjefilter, som inte lämnar ut adressen till
+# porr, sexsidor och skadliga sidor. Filtret styr också Google, Bing och DuckDuckGo till deras säkra sökning.
+# Webbläsaren får inte falla tillbaka på datorns vanliga uppslagning, och Firefox inbyggda VPN stängs av.
+$FilterAdress = 'https://family.cloudflare-dns.com/dns-query'
+$ChromeNyckel  = 'Software\Policies\Google\Chrome'
+$FirefoxNyckel = 'Software\Policies\Mozilla\Firefox'
+$FilterVarden = @(
+    @{ Nyckel = $EdgeNyckel;   Namn = 'DnsOverHttpsMode';      Varde = 'secure';      Typ = 'String' }
+    @{ Nyckel = $EdgeNyckel;   Namn = 'DnsOverHttpsTemplates'; Varde = $FilterAdress; Typ = 'String' }
+    @{ Nyckel = $ChromeNyckel; Namn = 'DnsOverHttpsMode';      Varde = 'secure';      Typ = 'String' }
+    @{ Nyckel = $ChromeNyckel; Namn = 'DnsOverHttpsTemplates'; Varde = $FilterAdress; Typ = 'String' }
+    @{ Nyckel = "$FirefoxNyckel\DNSOverHTTPS"; Namn = 'Enabled';     Varde = 1;             Typ = 'DWord' }
+    @{ Nyckel = "$FirefoxNyckel\DNSOverHTTPS"; Namn = 'ProviderURL'; Varde = $FilterAdress; Typ = 'String' }
+    @{ Nyckel = "$FirefoxNyckel\DNSOverHTTPS"; Namn = 'Locked';      Varde = 1;             Typ = 'DWord' }
+    @{ Nyckel = "$FirefoxNyckel\DNSOverHTTPS"; Namn = 'Fallback';    Varde = 0;             Typ = 'DWord' }
+    @{ Nyckel = $FirefoxNyckel; Namn = 'IPProtectionAvailable'; Varde = 0; Typ = 'DWord' })
 
 # youtube.com spärrar även m.youtube.com och de andra underdomänerna
 function Sparr-Monster([string]$adress, [bool]$firefox) {
@@ -883,16 +907,58 @@ function Skriv-Reglista($rot, [string]$nyckel, $varden) {
     if (-not $i) { Ta-Bort-Tom-Nyckel $rot $nyckel }
 }
 
-# Lägger in listan i ett kontos registerdel ($rot), eller tar bort den om listan är tom.
+function Las-Regvarde($rot, [string]$nyckel, [string]$namn) {
+    $k = $rot.OpenSubKey($nyckel)
+    if ($k) { try { $k.GetValue($namn, $null) } finally { $k.Dispose() } }
+}
+
+# Hade någon annan redan satt ett av filtrets värden sparas det här, och läggs tillbaka när filtret stängs av
+$ForeNyckel = "$SparrNyckel\Fore"
+function Satt-Filter($rot) {
+    foreach ($v in $FilterVarden) {
+        $k = $rot.CreateSubKey($v.Nyckel)
+        try { $k.SetValue($v.Namn, $v.Varde, $v.Typ) } finally { $k.Dispose() }
+    }
+}
+
+function Spara-Fore($rot) {
+    foreach ($v in $FilterVarden) {
+        $k = $rot.OpenSubKey($v.Nyckel)
+        if (-not $k) { continue }
+        try {
+            if ($k.GetValueNames() -notcontains $v.Namn) { continue }
+            $f = $rot.CreateSubKey("$ForeNyckel\$($v.Nyckel)")
+            try { $f.SetValue($v.Namn, $k.GetValue($v.Namn), $k.GetValueKind($v.Namn)) } finally { $f.Dispose() }
+        } finally { $k.Dispose() }
+    }
+}
+
+function Ta-Bort-Filter($rot) {
+    foreach ($v in $FilterVarden) {
+        $k = $rot.OpenSubKey($v.Nyckel, $true)
+        if ($k) {
+            $f = $rot.OpenSubKey("$ForeNyckel\$($v.Nyckel)")
+            try {
+                if ($f -and $f.GetValueNames() -contains $v.Namn) { $k.SetValue($v.Namn, $f.GetValue($v.Namn), $f.GetValueKind($v.Namn)) }
+                else { $k.DeleteValue($v.Namn, $false) }
+            } finally { $k.Dispose(); if ($f) { $f.Dispose() } }
+        }
+        Ta-Bort-Tom-Nyckel $rot $v.Nyckel
+    }
+}
+
+# Lägger in listan och familjefiltret i ett kontos registerdel ($rot), eller tar bort dem om de inte ska finnas.
 # Körs varje varv: skriver bara om något skiljer sig. Returnerar $true om något ändrades.
-function Satt-Webbsparr($rot, $lista) {
+function Satt-Webbsparr($rot, $lista, [bool]$filter = $false) {
     $lista = @($lista | Where-Object { $_ })
-    $forra = @(); $egenEdge = $false
+    $nagot = ($lista.Count -gt 0 -or $filter)
+    $forra = @(); $egenEdge = $false; $egetFilter = $false
     $m = $rot.OpenSubKey($SparrNyckel)
     if ($m) {
         $forra = @($m.GetValue('Webbplatser', @())); $egenEdge = ($m.GetValue('EdgeInloggning', 0) -eq 1)
+        $egetFilter = ($m.GetValue('Familjefilter', 0) -eq 1)
         $m.Dispose()
-    } elseif ($lista.Count -eq 0) { return $false }
+    } elseif (-not $nagot) { return $false }
 
     $skriv = @(foreach ($l in $SparrListor) {
         $vara  = @($lista | ForEach-Object { Sparr-Monster $_ $l.Firefox })
@@ -901,29 +967,42 @@ function Satt-Webbsparr($rot, $lista) {
         $nya   = @($nu | Where-Object { $gamla -cnotcontains $_ -and $vara -cnotcontains $_ }) + $vara
         if (($nu -join "`n") -cne ($nya -join "`n")) { @{ Nyckel = $l.Nyckel; Varden = $nya } }
     })
+    $filterPa = ($filter -and (-not $egetFilter -or
+        @($FilterVarden | Where-Object { (Las-Regvarde $rot $_.Nyckel $_.Namn) -cne $_.Varde }).Count -gt 0))
+    $filterAv = (-not $filter -and $egetFilter)
     # Edge struntar i spärrlistan i en profil som är inloggad med ett Microsoft-konto. Därför stängs den inloggningen av.
     $edge = $null
     $k = $rot.OpenSubKey($EdgeNyckel)
     if ($k) { $edge = $k.GetValue('BrowserSignin', $null); $k.Dispose() }
-    $edgePa = ($lista.Count -gt 0 -and $null -eq $edge)
-    $edgeAv = ($lista.Count -eq 0 -and $egenEdge)
+    $edgePa = ($nagot -and $null -eq $edge)
+    $edgeAv = (-not $nagot -and $egenEdge)
     $nyLista = (($forra -join "`n") -cne ($lista -join "`n"))
-    if (-not $skriv.Count -and -not $edgePa -and -not $edgeAv -and -not $nyLista -and $lista.Count) { return $false }
+    if (-not $skriv.Count -and -not $edgePa -and -not $edgeAv -and -not $filterPa -and -not $filterAv -and
+        -not $nyLista -and $nagot) { return $false }
 
     # Anteckningen först, med både gammalt och nytt: avbryts vi här går allt ändå att ta bort nästa varv
     $m = $rot.CreateSubKey($SparrNyckel)
     try {
         $m.SetValue('Webbplatser', [string[]]@(@($forra) + $lista | Select-Object -Unique), 'MultiString')
         if ($edgePa) { $m.SetValue('EdgeInloggning', 1, 'DWord') }
+        if ($filterPa) {
+            if (-not $egetFilter) { Spara-Fore $rot; $m.SetValue('Familjefilter', 1, 'DWord') }
+            Satt-Filter $rot
+        }
+        if ($filterAv) {
+            Ta-Bort-Filter $rot
+            $m.DeleteValue('Familjefilter', $false)
+            $rot.DeleteSubKeyTree($ForeNyckel, $false)
+        }
         foreach ($e in $skriv) { Skriv-Reglista $rot $e.Nyckel $e.Varden }
         if ($edgePa) { $k = $rot.CreateSubKey($EdgeNyckel); try { $k.SetValue('BrowserSignin', 0, 'DWord') } finally { $k.Dispose() } }
         if ($edgeAv) {
             $k = $rot.OpenSubKey($EdgeNyckel, $true)
             if ($k) { try { $k.DeleteValue('BrowserSignin', $false) } finally { $k.Dispose() }; Ta-Bort-Tom-Nyckel $rot $EdgeNyckel }
         }
-        if ($lista.Count) { $m.SetValue('Webbplatser', [string[]]$lista, 'MultiString'); Skydda-Nyckel $rot $SparrNyckel }
+        if ($nagot) { $m.SetValue('Webbplatser', [string[]]$lista, 'MultiString'); Skydda-Nyckel $rot $SparrNyckel }
     } finally { $m.Dispose() }
-    if (-not $lista.Count) { $rot.DeleteSubKeyTree($SparrNyckel, $false) }
+    if (-not $nagot) { $rot.DeleteSubKeyTree($SparrNyckel, $false) }
     return $true
 }
 
@@ -936,7 +1015,7 @@ function Konto-Sid($anv) {
 function Uppdatera-Webbsparrar($konton, [hashtable]$felMinne) {
     $perSid = @{}
     foreach ($k in @($konton)) {
-        if (@($k.Webbplatser).Count -eq 0) { continue }
+        if (@($k.Webbplatser).Count -eq 0 -and -not $k.Familjefilter) { continue }
         try { $perSid[(Konto-Sid $k.Anvandare)] = $k } catch { }      # kontot finns inte längre
     }
     foreach ($sid in @([Microsoft.Win32.Registry]::Users.GetSubKeyNames() | Where-Object { $_ -match '^S-1-(5-21|12-1)-[\d-]+$' })) {
@@ -945,10 +1024,10 @@ function Uppdatera-Webbsparrar($konton, [hashtable]$felMinne) {
             $rot = [Microsoft.Win32.Registry]::Users.OpenSubKey($sid, $true)
             if (-not $rot) { continue }
             $k = $perSid[$sid]
-            if (Satt-Webbsparr $rot $(if ($k) { $k.Webbplatser } else { @() })) {
+            if (Satt-Webbsparr $rot $(if ($k) { $k.Webbplatser } else { @() }) ([bool]($k -and $k.Familjefilter))) {
                 $namn = $(if ($k) { $k.Anvandare } else { $sid })
                 Logga "Webbspärren uppdaterad för $namn"
-                if ($k) { Skicka $namn 'Listan över spärrade webbplatser har ändrats. Stäng och öppna webbläsaren igen.' }
+                if ($k) { Skicka $namn 'Webbplatsspärren har ändrats. Stäng och öppna webbläsaren igen.' }
             }
             $felMinne.Remove($sid)
         } catch {
@@ -1280,6 +1359,7 @@ function Webb-Data($konto) {
         TotalMinuter     = $totalMin
         Granser          = $granser
         Webbplatser      = @($k.Webbplatser | Where-Object { $_ })
+        Familjefilter    = [bool]($k -and $k.Familjefilter)
         Status           = @($idag.Program)
         Total            = $idag.Total
     }
@@ -1421,7 +1501,8 @@ function Hantera-Webbanrop($ctx, $S) {
             }
             'POST /api/webbplatser' {
                 $u = Webb-Konto $in.konto -Kravs
-                Spara-Webbplatser $u @(Kontrollera-Webbplatser $in.webbplatser)
+                if ($null -ne $in.familjefilter -and $in.familjefilter -isnot [bool]) { throw 'Familjefiltret måste vara på eller av.' }
+                Spara-Webbplatser $u @(Kontrollera-Webbplatser $in.webbplatser) $in.familjefilter
                 $svar = @{ ok = $true }
             }
             'POST /api/forbrukning' {
@@ -1605,12 +1686,16 @@ function Webb-Html {
   </section>
 
   <section id="flik-sidor" class="flik" hidden>
-    <h2><label for="sidor">Spärrade webbplatser</label></h2>
+    <h2>Familjefilter</h2>
+    <label class="kryss"><input type="checkbox" id="familjefilter"> <span>Spärra porr och sexsidor</span></label>
+    <p class="dim liten">Webbläsaren använder Cloudflares familjefilter, som också slår på säker sökning i Google, Bing och DuckDuckGo. Cloudflare kan då se vilka webbplatser som besöks på kontot.
+    Inget filter hittar allt. Går inga webbplatser alls att öppna, till exempel på ett skolnät, kan nätet blockera filtret.</p>
+    <h2><label for="sidor">Egna spärrade webbplatser</label></h2>
     <p class="dim liten">En adress per rad, till exempel <em>youtube.com</em>. Spärren gäller alltid, i Edge, Chrome och Firefox på det valda kontot.</p>
     <textarea id="sidor" rows="10" spellcheck="false" autocapitalize="off" placeholder="youtube.com"></textarea>
     <div class="knappar"><button id="sparaSidor" class="primar">Spara webbplatser</button></div>
     <p class="dim liten">Är webbläsaren redan öppen behöver den startas om. Säkrast är att barnet loggar ut och in igen.
-    Appar påverkas inte, och andra webbläsare spärrar du under Programgränser. Så länge listan inte är tom går det inte att logga in med ett Microsoft-konto i Edge på barnets konto, eftersom Edge då struntar i spärren.</p>
+    Appar påverkas inte, och andra webbläsare spärrar du under Programgränser. Så länge något är spärrat här går det inte att logga in med ett Microsoft-konto i Edge på barnets konto, eftersom Edge annars kan strunta i spärren.</p>
   </section>
 
   <section id="flik-tider" class="flik" hidden>
@@ -1730,6 +1815,7 @@ table.granser input[type=number] { width: 5.5rem; }
 table.granser td.mitt { text-align: center; }
 input[type=checkbox] { width: 1.1rem; height: 1.1rem; accent-color: var(--accent); }
 .kort-tal { width: 5rem; }
+.kryss { display: inline-flex; align-items: center; gap: .6rem; font-weight: 600; cursor: pointer; padding: .3rem 0; }
 textarea { width: 100%; max-width: 40rem; box-sizing: border-box; padding: .6rem; font: inherit; color: inherit; background: var(--yta); border: 1px solid var(--linje); border-radius: 8px; }
 .knappar { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin: 0 0 .9rem; }
 .knappar.hoger { justify-content: flex-end; margin: 1rem 0 0; }
@@ -1862,7 +1948,10 @@ function Webb-Js {
     renderStatus(d.Status, d.Total);
     $('#tiderText').textContent = d.Inloggningstider;
     if (!granserAndrade) renderGranser(d);
-    if (!sidorAndrade) $('#sidor').value = d.Webbplatser.join('\n');
+    if (!sidorAndrade) {
+      $('#sidor').value = d.Webbplatser.join('\n');
+      $('#familjefilter').checked = d.Familjefilter;
+    }
     renderGranserInfo(d);
   }
 
@@ -2051,8 +2140,9 @@ function Webb-Js {
 
   // ---- Webbplatser ----
   $('#sidor').addEventListener('input', () => { sidorAndrade = true; });
+  $('#familjefilter').addEventListener('change', () => { sidorAndrade = true; });
   $('#sparaSidor').addEventListener('click', () => forsok(async () => {
-    await api('POST', '/api/webbplatser', { konto, webbplatser: $('#sidor').value });
+    await api('POST', '/api/webbplatser', { konto, webbplatser: $('#sidor').value, familjefilter: $('#familjefilter').checked });
     sidorAndrade = false;
     await laddaData();
   }, 'Webbplatserna är sparade för ' + konto + '. Starta om webbläsaren om den är öppen.'));
@@ -3090,17 +3180,29 @@ $txtSidor.Dock = 'Fill'; $txtSidor.BackColor = Farg $Tema.Yta
 $txtSidor.Font = New-Object Drawing.Font('Consolas', 13)
 $kortS = Ny-Kort 24; $kortS.Dock = 'Fill'; $kortS.Controls.Add($txtSidor)
 
+$kortF = Ny-Kort 20; $kortF.Dock = 'Top'; $kortF.Height = 128
+$radF = Ny-Rad; $radF.Dock = 'Fill'
+$chkFilter = New-Object Windows.Forms.CheckBox
+$chkFilter.Text = 'Spärra porr och sexsidor'; $chkFilter.AutoSize = $true; $chkFilter.Cursor = 'Hand'
+$chkFilter.Font = (Ny-Etikett 'x' 14 -Fet).Font
+$lblFilter = Ny-Etikett ("Webbläsaren använder Cloudflares familjefilter, som också slår på säker sökning i Google, Bing och DuckDuckGo. " +
+             "Cloudflare kan då se vilka webbplatser som besöks på kontot. Inget filter hittar allt.") 10 -Dim -bredd 900
+$radF.Controls.Add($chkFilter); $radF.SetFlowBreak($chkFilter, $true)
+$radF.Controls.Add($lblFilter)
+$kortF.Controls.Add($radF)
+
 $radS = Ny-Rad; $radS.Dock = 'Bottom'; $radS.Padding = New-Object Windows.Forms.Padding(0, 16, 0, 0)
 $btnSparaSidor = Ny-Knapp 'Spara webbplatser'
 $lblNot5 = Ny-Etikett ("Gäller Edge, Chrome och Firefox. Är webbläsaren redan öppen behöver den startas om. Säkrast är att barnet loggar ut och in igen. " +
-           "Appar påverkas inte, och andra webbläsare spärrar du under 'Speltid och program'. Så länge listan inte är tom går det inte att " +
-           "logga in med ett Microsoft-konto i Edge på barnets konto, eftersom Edge då struntar i spärren.") 10 -Dim -bredd 1000
+           "Appar påverkas inte, och andra webbläsare spärrar du under 'Speltid och program'. Så länge något är spärrat här går det inte att " +
+           "logga in med ett Microsoft-konto i Edge på barnets konto, eftersom Edge annars kan strunta i spärren.") 10 -Dim -bredd 1000
 $lblNot5.Margin = New-Object Windows.Forms.Padding(0, 10, 0, 0)
 $radS.Controls.Add($btnSparaSidor)
 $radS.SetFlowBreak($btnSparaSidor, $true)
 $radS.Controls.Add($lblNot5)
 $Sidor.sidor.Controls.AddRange(@($kortS, $radS,
-    (Sid-Rubrik 'Spärrade webbplatser' 'En adress per rad, till exempel youtube.com. De är alltid spärrade på kontot som är valt överst.')))
+    (Ny-Etikett 'Egna spärrade webbplatser, en adress per rad. Till exempel youtube.com.' 11 | ForEach-Object { $_.Dock = 'Top'; $_.Padding = New-Object Windows.Forms.Padding(0, 16, 0, 8); $_ }), $kortF,
+    (Sid-Rubrik 'Spärrade webbplatser' 'Alltid spärrade på kontot som är valt överst.')))
 
 # --- Sida: Inloggningstider ---
 $txtTider = New-Object Windows.Forms.TextBox
@@ -3338,6 +3440,7 @@ function Ladda-Granser {
 function Ladda-Sidor {
     if (-not $Script:Data) { return }
     $txtSidor.Text = @($Script:Data.Webbplatser | Where-Object { $_ }) -join "`r`n"
+    $chkFilter.Checked = ($Script:Data.Familjefilter -eq $true)
     $Script:SidorAndrade = $false
 }
 
@@ -3408,11 +3511,12 @@ $grid.Add_RowsRemoved({ $Script:GranserAndrade = $true })
 foreach ($n in $numTimmar, $numMin, $numVarna) { $n.Add_ValueChanged({ $Script:GranserAndrade = $true }) }
 
 $txtSidor.Add_TextChanged({ $Script:SidorAndrade = $true })
+$chkFilter.Add_CheckedChanged({ $Script:SidorAndrade = $true })
 $btnSparaSidor.Add_Click({
     Atgard {
         $u = Valt-Konto; if (-not $u) { return }
         try { $null = @(Kontrollera-Webbplatser $txtSidor.Text) } catch { Meddela $_.Exception.Message 'Warning'; return }
-        $null = Anropa POST '/api/webbplatser' @{ konto = $u; webbplatser = $txtSidor.Text }
+        $null = Anropa POST '/api/webbplatser' @{ konto = $u; webbplatser = $txtSidor.Text; familjefilter = $chkFilter.Checked }
         Ladda-Data; Ladda-Sidor
         Meddela "Webbplatserna är sparade för $u. Starta om webbläsaren om den är öppen."
     }

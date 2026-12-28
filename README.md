@@ -10,6 +10,7 @@ AppLimit är ett litet PowerShell-program för föräldrakontroll på lokala Win
 - **Flera barn på samma dator** – varje konto har sina egna gränser, sin egen totaltid och sina egna pauser.
 - **Tvingade pauser** – t.ex. 15 minuters paus efter en timmes spelande.
 - **Spärrade webbplatser** – t.ex. youtube.com, med en egen lista för varje konto (Edge, Chrome och Firefox).
+- **Familjefilter** – spärrar porr och sexsidor och slår på säker sökning, för de konton du väljer.
 - **Varningar** på skärmen innan tiden eller pausen tar slut.
 - **Extra tid** med en knapptryckning (+15 / +30 min, bara idag).
 - **Kontotyp** – byt mellan standardkonto och administratör.
@@ -79,7 +80,7 @@ Ansökan om gratis kodsignering för öppen källkod hos [SignPath Foundation](h
 
 - **Bygge:** bara filer som GitHub Actions bygger från koden i det här repot signeras. Ingen fil byggs eller signeras på någons egen dator.
 - **Ansvariga:** [@adamhalvars](https://github.com/adamhalvars) skriver och granskar koden och godkänner varje signerad release.
-- **Integritet:** AppLimit skickar inga uppgifter till andra datorer eller tjänster. Allt sparas på datorn i `C:\ProgramData\AppLimit`. Webbåtkomsten, som är avstängd tills du slår på den, går bara att nå från datorer på samma hemnätverk.
+- **Integritet:** AppLimit skickar inga uppgifter till andra datorer eller tjänster, om du inte själv slår på familjefiltret. Då slår webbläsaren på barnets konto upp webbadresser hos [Cloudflare](https://developers.cloudflare.com/1.1.1.1/privacy/public-dns-resolver/), som kan se vilka webbplatser som besöks. Filtret är avstängt från början. Allt sparas på datorn i `C:\ProgramData\AppLimit`. Webbåtkomsten, som är avstängd tills du slår på den, går bara att nå från datorer på samma hemnätverk.
 
 ## Licens
 
