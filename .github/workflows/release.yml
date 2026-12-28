@@ -1,15 +1,16 @@
-# Bygger AppLimit-Setup.exe från AppLimit.ps1 och lägger in den i releasen.
+# Bygger AppLimit-Setup.exe från AppLimit.ps1 och publicerar den i en release.
 #
-# Starta: publicera en release på GitHub med taggen v<version>, t.ex. v2.5
-# (versionen måste vara samma som $Version i AppLimit.ps1).
+# Starta: pusha taggen v<version>, t.ex. v2.7 (versionen måste vara samma som
+# $Version i AppLimit.ps1). Releasen skapas med texten i docs/NYTT.md. Finns den
+# redan, t.ex. för att den skapades på GitHub, läggs filen in i den.
 # Kan också köras för hand under Actions > "Bygg installeraren" > Run workflow;
 # då sparas filen bara som en artefakt.
 
 name: Bygg installeraren
 
 on:
-  release:
-    types: [published]
+  push:
+    tags: ['v*']
   workflow_dispatch:
 
 permissions:
@@ -28,10 +29,12 @@ jobs:
         run: .\build\Bygg-Exe.ps1
 
       - name: Kontrollera att taggen stämmer med versionen
-        if: github.event_name == 'release'
+        if: github.ref_type == 'tag'
         shell: powershell
+        env:
+          TAGG: ${{ github.ref_name }}
         run: |
-          $tagg = '${{ github.event.release.tag_name }}'
+          $tagg = $env:TAGG
           $version = '${{ steps.bygg.outputs.version }}'
           if ($tagg -ne "v$version") {
             throw "Taggen $tagg stämmer inte med versionen $version i AppLimit.ps1. Använd taggen v$version."
@@ -50,9 +53,15 @@ jobs:
       # artefakten ovan till SignPath, som signerar den, och den signerade filen
       # laddas upp i releasen i stället för den osignerade.
 
-      - name: Lägg till filen i releasen
-        if: github.event_name == 'release'
-        shell: powershell
+      - name: Publicera filen i releasen
+        if: github.ref_type == 'tag'
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload '${{ github.event.release.tag_name }}' dist/AppLimit-Setup.exe --clobber
+          TAGG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAGG" > /dev/null 2>&1; then
+            gh release upload "$TAGG" dist/AppLimit-Setup.exe --clobber
+          else
+            gh release create "$TAGG" dist/AppLimit-Setup.exe --verify-tag --title "AppLimit ${TAGG#v}" --notes-file docs/NYTT.md
+          fi

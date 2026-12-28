@@ -35,7 +35,7 @@
 param([switch]$Tjanst, [switch]$Server, [switch]$Webb, [switch]$Visa, [switch]$VisaWebb,
       [switch]$Installera, [switch]$Avinstallera, [switch]$NyttLosenord, [switch]$Vard)
 
-$Version    = '2.6'
+$Version    = '2.7'
 $IngenGrans = 1440                                           # Min/dag = 1440 (visas tomt) = ingen egen gräns, bara totaltiden
 
 # ------------------------------------------------------------------ Sökvägar

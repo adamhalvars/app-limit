@@ -94,7 +94,7 @@ Fortsätt med [ADMINISTRATION.md](ADMINISTRATION.md) för att sätta inloggnings
 
 Från och med version 2.6 kan varje konto ha egna gränser. Gränserna du redan har ligger kvar på samma konto som förut. Går du tillbaka till version 2.5 eller äldre efter uppdateringen behöver du ställa in gränserna igen.
 
-I version 2.6 går det också att spärra webbplatser. Saknar din 2.6 sidan *Webbplatser* installerade du den innan spärren fanns med. Kör då den nya installeraren igen, så läggs den till. **Töm listorna under *Webbplatser* innan du går tillbaka till en äldre version**, och låt barnet logga in en gång. Äldre versioner kan inte ta bort spärren.
+Från och med version 2.7 går det att spärra webbplatser. **Töm listorna under *Webbplatser* innan du går tillbaka till en äldre version**, och låt barnet logga in en gång. Äldre versioner kan inte ta bort spärren.
 
 Kommer du från version 1 svarar du i stället **Ja** på frågan om att installera direkt när du startar filen.
 
